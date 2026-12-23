@@ -7,8 +7,22 @@ $Arch = if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture 
 if ($env:AERO_ANDROID_VERSION) {
   $Tag = $env:AERO_ANDROID_VERSION
 } else {
-  $Rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
-  $Tag = $Rel.tag_name
+  try {
+    $Resp = Invoke-WebRequest -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
+    $Loc = $Resp.Headers["Location"]
+    if ($Loc -and $Loc -match "/releases/tag/([^/?#]+)") {
+      $Tag = $Matches[1]
+    }
+  } catch {
+    if ($_.Exception.Response -and $_.Exception.Response.Headers.Location) {
+      $Loc = $_.Exception.Response.Headers.Location.ToString()
+      if ($Loc -match "/releases/tag/([^/?#]+)") { $Tag = $Matches[1] }
+    }
+  }
+  if (-not $Tag) {
+    $Rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest"
+    $Tag = $Rel.tag_name
+  }
 }
 
 if (-not $Tag) { throw "Failed to resolve latest release tag from $Repo" }

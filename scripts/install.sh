@@ -33,8 +33,16 @@ esac
 if [ -n "${AERO_ANDROID_VERSION:-}" ]; then
   TAG="${AERO_ANDROID_VERSION}"
 else
-  TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
-    | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  # Prefer GitHub web redirect (no 60 req/hr unauthenticated API rate limit).
+  FINAL_URL="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null || true)"
+  case "${FINAL_URL}" in
+    */releases/tag/*) TAG="${FINAL_URL##*/tag/}" ;;
+    *) TAG="" ;;
+  esac
+  if [ -z "${TAG}" ]; then
+    TAG="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
+      | sed -n 's/.*"tag_name"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
+  fi
 fi
 
 if [ -z "${TAG}" ]; then
