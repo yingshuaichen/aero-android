@@ -1,0 +1,194 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>aero-android — 60fps Android Real-Device Remote, UI &amp; WebView Inspector</title>
+  <style>
+    :root {
+      --bg-canvas: #0b0d11;
+      --bg-surface: #13161d;
+      --bg-elevated: #1b1f29;
+      --border: #262c3a;
+      --text-primary: #f1f5f9;
+      --text-secondary: #94a3b8;
+      --accent: #16a34a;
+      --accent-hover: #22c55e;
+      --ok: #16a34a;
+      --warn: #d97706;
+      --danger: #dc2626;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    }
+    html[data-theme="light"] {
+      --bg-canvas: #f5f7fa;
+      --bg-surface: #ffffff;
+      --bg-elevated: #eef2f7;
+      --border: #d8e0ec;
+      --text-primary: #0f172a;
+      --text-secondary: #475569;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: var(--sans); background: var(--bg-canvas); color: var(--text-primary); height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+    header { height: 48px; padding: 0 16px; background: var(--bg-surface); border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-shrink: 0; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; }
+    .brand-badge { font-family: var(--mono); font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: rgba(22, 163, 74, 0.16); color: #4ade80; border: 1px solid rgba(34, 197, 94, 0.35); }
+    html[data-theme="light"] .brand-badge { color: #15803d; }
+    .header-actions { display: flex; align-items: center; gap: 8px; }
+    select { font-family: var(--sans); font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-primary); outline: none; }
+    button { font-family: var(--sans); font-size: 12px; font-weight: 500; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-primary); cursor: pointer; display: inline-flex; align-items: center; gap: 6px; }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: var(--accent); border-color: var(--accent); color: #ffffff; }
+    button.primary:hover { background: var(--accent-hover); }
+    button.recording { background: var(--danger); border-color: var(--danger); color: #ffffff; }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    main { flex: 1; display: grid; grid-template-columns: 260px 1fr 350px; min-height: 0; }
+    aside, section { display: flex; flex-direction: column; min-height: 0; }
+    .left-pane { background: var(--bg-surface); border-right: 1px solid var(--border); }
+    .right-pane { background: var(--bg-surface); border-left: 1px solid var(--border); }
+    .pane-header { padding: 10px 12px; border-bottom: 1px solid var(--border); display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 0.04em; }
+    .tab-bar { display: flex; border-bottom: 1px solid var(--border); background: var(--bg-surface); }
+    .tab-btn { flex: 1; border: none; border-radius: 0; background: transparent; padding: 9px 10px; justify-content: center; color: var(--text-secondary); border-bottom: 2px solid transparent; }
+    .tab-btn.active { color: var(--text-primary); border-bottom-color: var(--accent); }
+    .device-list, .tree-list { flex: 1; overflow-y: auto; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+    .device-card { padding: 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg-elevated); cursor: pointer; }
+    .device-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .device-title { font-size: 13px; font-weight: 600; display: flex; justify-content: space-between; gap: 6px; }
+    .device-meta { font-size: 11px; color: var(--text-secondary); font-family: var(--mono); margin-top: 4px; word-break: break-all; }
+    .pill-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+    .pill { font-family: var(--mono); font-size: 10px; padding: 2px 6px; border-radius: 4px; border: 1px solid var(--border); color: var(--text-secondary); }
+    .pill.ok { color: #4ade80; border-color: rgba(22, 163, 74, 0.4); }
+    html[data-theme="light"] .pill.ok { color: #15803d; }
+    .stage-pane { position: relative; background: radial-gradient(circle at 1px 1px, rgba(148, 163, 184, 0.15) 1px, transparent 0); background-size: 18px 18px; align-items: center; justify-content: center; }
+    .stage-toolbar { width: 100%; padding: 8px 12px; background: var(--bg-surface); border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+    .hud-stats { display: flex; align-items: center; gap: 8px; font-family: var(--mono); font-size: 11px; color: var(--text-secondary); }
+    .stage-container { flex: 1; width: 100%; min-height: 0; display: flex; align-items: center; justify-content: center; padding: 16px; position: relative; overflow: hidden; }
+    .grid-wall { width: 100%; height: 100%; overflow-y: auto; display: none; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; padding: 16px; align-content: start; }
+    .wall-tile { background: var(--bg-surface); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; display: flex; flex-direction: column; cursor: pointer; }
+    .wall-tile:hover { border-color: var(--accent); }
+    .wall-tile-head { padding: 8px 10px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; font-size: 12px; font-weight: 600; }
+    .wall-tile canvas { width: 100%; height: 360px; object-fit: contain; background: #000; display: block; }
+    .canvas-wrap { position: relative; display: inline-flex; border-radius: 14px; overflow: hidden; border: 1px solid var(--border); background: #000; box-shadow: 0 18px 40px rgba(0, 0, 0, 0.45); touch-action: none; user-select: none; }
+    canvas#screen { display: block; max-width: 100%; max-height: calc(100vh - 180px); cursor: crosshair; }
+    .highlight-box { position: absolute; border: 2px solid #22c55e; background: rgba(34, 197, 94, 0.16); pointer-events: none; display: none; border-radius: 3px; }
+    .empty-stage { text-align: center; color: var(--text-secondary); font-size: 13px; line-height: 1.7; max-width: 440px; }
+    .stage-footer { width: 100%; padding: 8px 12px; background: var(--bg-surface); border-top: 1px solid var(--border); display: flex; align-items: center; gap: 8px; }
+    input[type="text"] { flex: 1; padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elevated); color: var(--text-primary); font-size: 12px; outline: none; }
+    input[type="text"]:focus { border-color: var(--accent); }
+    .tree-search { padding: 8px; border-bottom: 1px solid var(--border); display: flex; gap: 6px; }
+    .el-row { padding: 8px; border-radius: 6px; border: 1px solid var(--border); background: var(--bg-elevated); cursor: pointer; font-size: 12px; }
+    .el-row:hover { border-color: var(--accent); }
+    .el-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .el-ref { font-family: var(--mono); font-size: 11px; font-weight: 700; color: #4ade80; }
+    html[data-theme="light"] .el-ref { color: #15803d; }
+    .el-text { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+    .el-sub { font-family: var(--mono); font-size: 10px; color: var(--text-secondary); margin-top: 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .status-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; background: var(--text-secondary); }
+    .status-dot.live { background: var(--ok); }
+    .status-dot.warn { background: var(--warn); }
+    .webview-console { padding: 8px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 6px; }
+    .eval-out { font-family: var(--mono); font-size: 11px; background: var(--bg-canvas); border: 1px solid var(--border); border-radius: 6px; padding: 8px; max-height: 140px; overflow: auto; white-space: pre-wrap; color: var(--text-secondary); }
+    @media (max-width: 1024px) { main { grid-template-columns: 220px 1fr; } .right-pane { display: none; } }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+      <span>aero-android</span>
+      <span class="brand-badge">60fps Scrcpy + 48kHz Audio · aero-u2 + WebView CDP · Multi-Tab Pool</span>
+    </div>
+    <div class="header-actions">
+      <button id="btn-grid-wall">Grid Wall</button>
+      <button id="btn-open-tab">New Tab (Pool)</button>
+      <button id="btn-refresh-devices">Refresh</button>
+      <button id="btn-theme">Light / Dark</button>
+    </div>
+  </header>
+
+  <main>
+    <aside class="left-pane">
+      <div class="pane-header"><span>Android Devices</span><span id="device-count">0</span></div>
+      <div class="device-list" id="device-list"></div>
+    </aside>
+
+    <section class="stage-pane">
+      <div class="stage-toolbar">
+        <div class="hud-stats">
+          <span class="status-dot" id="stream-dot"></span>
+          <span id="hud-decoder">Idle</span>
+          <span id="hud-fps">0 fps</span>
+          <span id="hud-rtt">-- ms</span>
+          <span id="hud-viewers">0 tabs</span>
+          <span id="hud-audio">Audio: off</span>
+        </div>
+        <div class="header-actions">
+          <select id="quality-select">
+            <option value="original" selected>Original 60fps</option>
+            <option value="hd">HD 60fps</option>
+            <option value="fluent">Fluent 30fps</option>
+          </select>
+          <button id="btn-audio">Mute / Unmute</button>
+          <button id="btn-record">Record</button>
+          <button id="btn-back">Back</button>
+          <button id="btn-home">Home</button>
+          <button id="btn-recents">Recents</button>
+          <button id="btn-lock">Power</button>
+          <button id="btn-vol-up">Vol +</button>
+          <button id="btn-vol-down">Vol -</button>
+          <button id="btn-shot">Screenshot</button>
+        </div>
+      </div>
+
+      <div class="stage-container" id="stage-container">
+        <div class="grid-wall" id="grid-wall"></div>
+        <div class="empty-stage" id="empty-stage">
+          Select an Android device on the left to start a shared 60fps H.264 + 48kHz Audio WebCodecs session.<br />
+          Open multiple browser tabs to share one Scrcpy hardware stream with zero reconnect lag.
+        </div>
+        <div class="canvas-wrap" id="canvas-wrap" style="display:none;">
+          <canvas id="screen" width="360" height="780"></canvas>
+          <div class="highlight-box" id="highlight-box"></div>
+        </div>
+      </div>
+
+      <div class="stage-footer">
+        <input type="text" id="text-input" placeholder="Type UTF-8 / CJK text to inject or sync clipboard..." />
+        <button id="btn-send-text" class="primary">Send Text</button>
+        <button id="btn-clipboard">Clipboard</button>
+      </div>
+    </section>
+
+    <aside class="right-pane">
+      <div class="tab-bar">
+        <button class="tab-btn active" id="tab-ui">UI Tree (#E1)</button>
+        <button class="tab-btn" id="tab-webview">WebView (CDP)</button>
+      </div>
+
+      <div id="panel-ui" style="display:flex;flex-direction:column;flex:1;min-height:0;">
+        <div class="pane-header">
+          <span id="snapshot-meta" style="text-transform:none;font-family:var(--mono);font-size:11px;">No snapshot</span>
+          <button id="btn-dump-ui" class="primary">Dump UI</button>
+        </div>
+        <div class="tree-search"><input type="text" id="tree-filter" placeholder="Filter #E1, text, resource-id, class..." /></div>
+        <div class="tree-list" id="tree-list"></div>
+      </div>
+
+      <div id="panel-webview" style="display:none;flex-direction:column;flex:1;min-height:0;">
+        <div class="pane-header">
+          <span id="webview-meta" style="text-transform:none;font-family:var(--mono);font-size:11px;">0 WebViews</span>
+          <button id="btn-scan-webviews" class="primary">Scan CDP</button>
+        </div>
+        <div class="tree-list" id="webview-list"></div>
+        <div class="webview-console">
+          <input type="text" id="webview-expr" placeholder="document.title" value="document.title" />
+          <button id="btn-eval-js" class="primary">Eval JS</button>
+          <pre class="eval-out" id="webview-out">Select a WebView target above and click Eval JS.</pre>
+        </div>
+      </div>
+    </aside>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
