@@ -26,8 +26,8 @@ const (
 	EmbeddedScrcpyServerSHA256  = "a23c5659f36c260f105c022d27bcb3eafffa26070e7baa9eda66d01377a1adba"
 	EmbeddedAeroTestIMEVersion  = "v0.5.1"
 	EmbeddedAeroTestIMESHA256   = "10d0544ea7de279bf8a7a89dbc2c8b53b2ea50fe5f17bac429d0f5a793ecb59e"
-	EmbeddedAeroU2Version       = "v0.2.0"
-	EmbeddedAeroU2SHA256        = "e26f057823febf3ee349a582f1061ab6bbcc39e07c92f66542190c52722a782c"
+	EmbeddedAeroU2Version       = "v0.3.0"
+	EmbeddedAeroU2SHA256        = "0525aba2b5a7b154537580d412cf4b31be6c38bcb0f78c790825173455abb9c4"
 	DefaultMirrorBaseURL        = "https://dl.google.com/android/repository"
 	DefaultDownloadTimeout      = 2 * time.Minute
 
@@ -206,9 +206,11 @@ func (m *Manager) ResolveAeroU2Dex() (string, error) {
 //  3. exec.LookPath("adb")
 //  4. On-demand download from AEROTEST_MIRROR_BASE_URL (default Google repository)
 func (m *Manager) ResolveADB(ctx context.Context) (string, error) {
-	if envPath := strings.TrimSpace(os.Getenv("AEROTEST_ADB_PATH")); envPath != "" {
-		if isRegularFile(envPath) {
-			return envPath, nil
+	for _, envKey := range []string{"AERO_ANDROID_ADB_PATH", "AEROTEST_ADB_PATH"} {
+		if envPath := strings.TrimSpace(os.Getenv(envKey)); envPath != "" {
+			if isRegularFile(envPath) {
+				return envPath, nil
+			}
 		}
 	}
 
@@ -229,6 +231,46 @@ func (m *Manager) ResolveADB(ctx context.Context) (string, error) {
 	}
 	if sysADB, err := lookPath("adb"); err == nil && sysADB != "" && isRegularFile(sysADB) {
 		return sysADB, nil
+	}
+
+	// Only probe well-known host SDK locations in normal runtime (skip when tests inject custom LookPath or HTTPClient).
+	if m.cfg.LookPath == nil && m.cfg.HTTPClient == nil {
+		adbName := "adb"
+		if goos == "windows" {
+			adbName = "adb.exe"
+		}
+		var sdkCandidates []string
+		for _, sdkEnv := range []string{"ANDROID_HOME", "ANDROID_SDK_ROOT"} {
+			if root := strings.TrimSpace(os.Getenv(sdkEnv)); root != "" {
+				sdkCandidates = append(sdkCandidates, filepath.Join(root, "platform-tools", adbName))
+			}
+		}
+		if userHome, hErr := os.UserHomeDir(); hErr == nil && userHome != "" {
+			switch goos {
+			case "darwin":
+				sdkCandidates = append(sdkCandidates,
+					filepath.Join(userHome, "Library", "Android", "sdk", "platform-tools", adbName),
+					"/opt/homebrew/bin/adb",
+					"/opt/homebrew/share/android-commandlinetools/platform-tools/adb",
+					"/usr/local/bin/adb",
+				)
+			case "linux":
+				sdkCandidates = append(sdkCandidates,
+					filepath.Join(userHome, "Android", "Sdk", "platform-tools", adbName),
+					"/usr/bin/adb",
+					"/usr/local/bin/adb",
+				)
+			case "windows":
+				if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+					sdkCandidates = append(sdkCandidates, filepath.Join(localAppData, "Android", "Sdk", "platform-tools", adbName))
+				}
+			}
+		}
+		for _, cand := range sdkCandidates {
+			if isRegularFile(cand) {
+				return cand, nil
+			}
+		}
 	}
 
 	m.mu.Lock()

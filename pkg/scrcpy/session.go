@@ -540,7 +540,21 @@ func (s *Session) Stop() error {
 	s.stoppedByCaller.Store(true)
 	s.shutdown(nil)
 	s.sessionWG.Wait()
+	// Ensure any late IME activation finishes recording prevIME and restore synchronously before Stop returns.
+	s.restorePrevIMESync()
 	return nil
+}
+
+func (s *Session) restorePrevIMESync() {
+	s.prevIMEMu.Lock()
+	restoreIME := s.prevIME
+	s.prevIME = ""
+	s.prevIMEMu.Unlock()
+	if restoreIME != "" {
+		rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		adb.RestoreIME(rCtx, s.adb, s.serial, restoreIME)
+	}
 }
 
 func (s *Session) failUnexpected(err error) {
@@ -566,16 +580,21 @@ func (s *Session) shutdown(unexpectedErr error) {
 
 		_ = s.pipe.Close()
 
-		s.prevIMEMu.Lock()
-		restoreIME := s.prevIME
-		s.prevIME = ""
-		s.prevIMEMu.Unlock()
-		if restoreIME != "" {
-			go func(prev string) {
-				rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-				defer cancel()
-				adb.RestoreIME(rCtx, s.adb, s.serial, prev)
-			}(restoreIME)
+		// For unexpected exits (not Stop()), restore user's original IME asynchronously.
+		// When Stop() is called, Stop() waits on sessionWG and restores synchronously so the
+		// activation goroutine cannot race and leave the device stuck on headless AeroTestIME.
+		if !s.stoppedByCaller.Load() {
+			s.prevIMEMu.Lock()
+			restoreIME := s.prevIME
+			s.prevIME = ""
+			s.prevIMEMu.Unlock()
+			if restoreIME != "" {
+				go func(prev string) {
+					rCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					adb.RestoreIME(rCtx, s.adb, s.serial, prev)
+				}(restoreIME)
+			}
 		}
 
 		if unexpectedErr != nil && !s.stoppedByCaller.Load() && s.onExit != nil {
@@ -813,7 +832,8 @@ func (s *Session) tryStartSingleEncoder(parentCtx context.Context, spec encoderA
 	// failed fallback level or previous quality switch never unlinks the newly pushed JAR.
 	remoteJarPath := fmt.Sprintf("/data/local/tmp/aerotest-scrcpy-server-%s.jar", scidHex)
 
-	if err := s.adb.PushFile(parentCtx, s.serial, s.serverJarPath, remoteJarPath, 0o644); err != nil {
+	// Mode 0444 (read-only) complies with Android 14–16 Safer Dynamic Code Loading.
+	if err := s.adb.PushFile(parentCtx, s.serial, s.serverJarPath, remoteJarPath, 0o444); err != nil {
 		return nil, fmt.Errorf("push server jar to %s: %w", s.serial, err)
 	}
 	removePreShellJar := func() {
@@ -1697,6 +1717,13 @@ func (s *Session) downstreamReadLoop() {
 						} else {
 							s.enqueueShellNonASCIIText(clean)
 						}
+					}
+				} else if !isAllPrintableASCII(text) {
+					// Scrcpy TYPE_INJECT_TEXT only supports ASCII; use clipboard+paste for UTF-8/CJK/Emoji.
+					seq := s.clipSeq.Add(1)
+					pkt := EncodeScrcpySetClipboard(seq, true, text)
+					if len(pkt) > 0 {
+						_ = s.writeControlBytes(pkt)
 					}
 				} else {
 					pkt := EncodeScrcpyTextInject(text)

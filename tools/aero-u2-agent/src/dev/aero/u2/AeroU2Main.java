@@ -2,6 +2,7 @@ package dev.aero.u2;
 
 import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.UiAutomation;
+import android.content.Context;
 import android.graphics.Rect;
 import android.net.LocalServerSocket;
 import android.net.LocalSocket;
@@ -28,29 +29,31 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * AeroU2Main — Zero-install resident Android UI hierarchy & Toast agent (< 30 KB DEX).
+ * AeroU2Main — Zero-install resident Android UI hierarchy & Toast agent (< 20 KB DEX).
  *
- * Launched directly from /data/local/tmp via:
+ * Launched directly from /data/local/tmp (0444 read-only for Android 14+ Safer DCL) via:
  *   CLASSPATH=/data/local/tmp/aero-u2.dex app_process /data/local/tmp dev.aero.u2.AeroU2Main
  *
  * Exposes a minimal HTTP/1.1 interface on abstract Unix socket `localabstract:aero_u2`:
- *   - GET  /ping              -> health & connection status
- *   - GET  /dump?waitIdle=0   -> fast non-blocking UI hierarchy XML (avoids waitForIdle hangs)
- *   - GET  /toasts            -> JSON array of recent Toast / notification events
+ *   - GET  /ping              -> live UiAutomation health & PID check (503 if disconnected)
+ *   - GET  /dump?waitIdle=0   -> fast non-blocking UI hierarchy XML (auto-reconnects if evicted)
+ *   - GET  /toasts?clear=0|1  -> JSON array of recent Toast / notification events
  *   - POST /shutdown          -> clean UiAutomation disconnect and exit
  */
 public final class AeroU2Main {
-    private static final String VERSION = "0.2.0";
+    private static final String VERSION = "0.3.0";
     private static final String DEFAULT_SOCKET = "aero_u2";
     private static final int FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES = 1;
     private static final int MAX_TOASTS = 50;
     private static final int MAX_NODES = 4096;
 
     private static final Object TOAST_LOCK = new Object();
+    private static final Object AUTOMATION_LOCK = new Object();
     private static final LinkedList<ToastRecord> TOASTS = new LinkedList<ToastRecord>();
     private static final AtomicBoolean RUNNING = new AtomicBoolean(true);
+    private static final AtomicBoolean SHUTDOWN_DONE = new AtomicBoolean(false);
 
-    private static UiAutomation uiAutomation;
+    private static volatile UiAutomation uiAutomation;
     private static HandlerThread handlerThread;
     private static LocalServerSocket serverSocket;
 
@@ -75,9 +78,10 @@ public final class AeroU2Main {
         }
 
         try {
+            prepareProcessEnvironment();
             initUiAutomation();
             serverSocket = new LocalServerSocket(socketName);
-            ExecutorService pool = Executors.newCachedThreadPool();
+            ExecutorService pool = Executors.newFixedThreadPool(4);
 
             Runtime.getRuntime().addShutdownHook(new Thread(new Runnable() {
                 @Override
@@ -115,84 +119,160 @@ public final class AeroU2Main {
         }
     }
 
-    private static void initUiAutomation() throws Exception {
-        handlerThread = new HandlerThread("AeroU2Handler");
-        handlerThread.start();
-        Looper looper = handlerThread.getLooper();
-
-        Class<?> connClazz = Class.forName("android.app.UiAutomationConnection");
-        Object conn = connClazz.getDeclaredConstructor().newInstance();
-
-        Class<?> iConnClazz = Class.forName("android.app.IUiAutomationConnection");
-        Constructor<UiAutomation> ctor = UiAutomation.class.getDeclaredConstructor(Looper.class, iConnClazz);
-        ctor.setAccessible(true);
-        uiAutomation = ctor.newInstance(looper, conn);
-
-        // Prefer connect(FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES) on API 24+ so we coexist peacefully
-        // with other accessibility services instead of killing them.
-        boolean connected = false;
+    private static void prepareProcessEnvironment() {
         try {
-            Method connectWithFlags = UiAutomation.class.getDeclaredMethod("connect", int.class);
-            connectWithFlags.setAccessible(true);
-            connectWithFlags.invoke(uiAutomation, FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
-            connected = true;
-        } catch (NoSuchMethodException ignored) {
-            // Fall through to legacy zero-arg connect()
-        }
-        if (!connected) {
-            Method connectNoArg = UiAutomation.class.getDeclaredMethod("connect");
-            connectNoArg.setAccessible(true);
-            connectNoArg.invoke(uiAutomation);
-        }
-
-        try {
-            AccessibilityServiceInfo info = uiAutomation.getServiceInfo();
-            if (info != null) {
-                info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
-                        | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS
-                        | AccessibilityServiceInfo.FLAG_INCLUDE_NOT_IMPORTANT_VIEWS;
-                uiAutomation.setServiceInfo(info);
+            if (Looper.getMainLooper() == null) {
+                Looper.prepareMainLooper();
             }
         } catch (Throwable ignored) {
         }
+        // Best-effort hidden API exemption for Android 9–16 (API 28–36) shell app_process.
+        try {
+            Method forName = Class.class.getDeclaredMethod("forName", String.class);
+            Method getDeclaredMethod = Class.class.getDeclaredMethod("getDeclaredMethod", String.class, Class[].class);
+            Class<?> vmRuntimeClass = (Class<?>) forName.invoke(null, "dalvik.system.VMRuntime");
+            Method getRuntime = (Method) getDeclaredMethod.invoke(vmRuntimeClass, "getRuntime", new Class<?>[0]);
+            Method setHiddenApiExemptions = (Method) getDeclaredMethod.invoke(vmRuntimeClass, "setHiddenApiExemptions", new Class<?>[]{String[].class});
+            Object vmRuntime = getRuntime.invoke(null);
+            setHiddenApiExemptions.invoke(vmRuntime, new Object[]{new String[]{"L"}});
+        } catch (Throwable ignored) {
+        }
+    }
 
-        uiAutomation.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
-            @Override
-            public void onAccessibilityEvent(AccessibilityEvent event) {
-                if (event == null) {
-                    return;
-                }
-                if (event.getEventType() == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
-                    List<CharSequence> texts = event.getText();
-                    if (texts == null || texts.isEmpty()) {
-                        return;
-                    }
-                    StringBuilder sb = new StringBuilder();
-                    for (CharSequence cs : texts) {
-                        if (cs != null && cs.length() > 0) {
-                            if (sb.length() > 0) {
-                                sb.append(' ');
-                            }
-                            sb.append(cs);
-                        }
-                    }
-                    String msg = sb.toString().trim();
-                    if (msg.isEmpty()) {
-                        return;
-                    }
-                    String pkg = event.getPackageName() != null ? event.getPackageName().toString() : "";
-                    synchronized (TOAST_LOCK) {
-                        TOASTS.addLast(new ToastRecord(pkg, msg, System.currentTimeMillis()));
-                        while (TOASTS.size() > MAX_TOASTS) {
-                            TOASTS.removeFirst();
-                        }
-                    }
-                }
+    private static void initUiAutomation() throws Exception {
+        synchronized (AUTOMATION_LOCK) {
+            disconnectAutomationLocked();
+
+            if (handlerThread == null || !handlerThread.isAlive()) {
+                handlerThread = new HandlerThread("AeroU2Handler");
+                handlerThread.start();
             }
-        });
+            Looper looper = handlerThread.getLooper();
+
+            Class<?> connClazz = Class.forName("android.app.UiAutomationConnection");
+            Object conn = connClazz.getDeclaredConstructor().newInstance();
+            Class<?> iConnClazz = Class.forName("android.app.IUiAutomationConnection");
+
+            UiAutomation created = instantiateUiAutomation(looper, iConnClazz, conn);
+            connectUiAutomation(created);
+
+            try {
+                AccessibilityServiceInfo info = created.getServiceInfo();
+                if (info != null) {
+                    info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+                            | AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+                    created.setServiceInfo(info);
+                }
+            } catch (Throwable ignored) {
+            }
+
+            created.setOnAccessibilityEventListener(new UiAutomation.OnAccessibilityEventListener() {
+                @Override
+                public void onAccessibilityEvent(AccessibilityEvent event) {
+                    if (event == null) {
+                        return;
+                    }
+                    if (event.getEventType() == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+                        List<CharSequence> texts = event.getText();
+                        if (texts == null || texts.isEmpty()) {
+                            return;
+                        }
+                        StringBuilder sb = new StringBuilder();
+                        for (CharSequence cs : texts) {
+                            if (cs != null && cs.length() > 0) {
+                                if (sb.length() > 0) {
+                                    sb.append(' ');
+                                }
+                                sb.append(cs);
+                            }
+                        }
+                        String msg = sb.toString().trim();
+                        if (msg.isEmpty()) {
+                            return;
+                        }
+                        String pkg = event.getPackageName() != null ? event.getPackageName().toString() : "";
+                        synchronized (TOAST_LOCK) {
+                            TOASTS.addLast(new ToastRecord(pkg, msg, System.currentTimeMillis()));
+                            while (TOASTS.size() > MAX_TOASTS) {
+                                TOASTS.removeFirst();
+                            }
+                        }
+                    }
+                }
+            });
+            uiAutomation = created;
+        }
+    }
+
+    private static UiAutomation instantiateUiAutomation(Looper looper, Class<?> iConnClazz, Object conn) throws Exception {
+        try {
+            Constructor<UiAutomation> ctor = UiAutomation.class.getDeclaredConstructor(Looper.class, iConnClazz);
+            ctor.setAccessible(true);
+            return ctor.newInstance(looper, conn);
+        } catch (Throwable ignored) {
+        }
+        try {
+            Constructor<UiAutomation> ctor = UiAutomation.class.getDeclaredConstructor(int.class, Looper.class, iConnClazz);
+            ctor.setAccessible(true);
+            return ctor.newInstance(0, looper, conn);
+        } catch (Throwable ignored) {
+        }
+        Class<?> atClazz = Class.forName("android.app.ActivityThread");
+        Method sysMain = atClazz.getDeclaredMethod("systemMain");
+        sysMain.setAccessible(true);
+        Object at = sysMain.invoke(null);
+        Method getSysCtx = atClazz.getDeclaredMethod("getSystemContext");
+        getSysCtx.setAccessible(true);
+        Context sysCtx = (Context) getSysCtx.invoke(at);
+        Constructor<UiAutomation> ctor = UiAutomation.class.getDeclaredConstructor(Context.class, iConnClazz);
+        ctor.setAccessible(true);
+        return ctor.newInstance(sysCtx, conn);
+    }
+
+    private static void connectUiAutomation(UiAutomation automation) throws Exception {
+        // Prefer connect(FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES) on API 24+ so we coexist peacefully
+        // with other accessibility services; fall back to zero-arg connect() if ROM rejects flags.
+        try {
+            Method connectWithFlags = UiAutomation.class.getDeclaredMethod("connect", int.class);
+            connectWithFlags.setAccessible(true);
+            connectWithFlags.invoke(automation, FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
+            return;
+        } catch (Throwable ignored) {
+        }
+        Method connectNoArg = UiAutomation.class.getDeclaredMethod("connect");
+        connectNoArg.setAccessible(true);
+        connectNoArg.invoke(automation);
+    }
+
+    private static void disconnectAutomationLocked() {
+        UiAutomation cur = uiAutomation;
+        uiAutomation = null;
+        if (cur != null) {
+            try {
+                Method disconnect = UiAutomation.class.getDeclaredMethod("disconnect");
+                disconnect.setAccessible(true);
+                disconnect.invoke(cur);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    private static boolean isAutomationHealthy() {
+        UiAutomation cur = uiAutomation;
+        if (cur == null) {
+            return false;
+        }
+        try {
+            return cur.getServiceInfo() != null;
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     private static void shutdownQuietly() {
+        if (!SHUTDOWN_DONE.compareAndSet(false, true)) {
+            return;
+        }
         RUNNING.set(false);
         if (serverSocket != null) {
             try {
@@ -200,18 +280,13 @@ public final class AeroU2Main {
             } catch (Throwable ignored) {
             }
         }
-        if (uiAutomation != null) {
-            try {
-                Method disconnect = UiAutomation.class.getDeclaredMethod("disconnect");
-                disconnect.setAccessible(true);
-                disconnect.invoke(uiAutomation);
-            } catch (Throwable ignored) {
-            }
-        }
-        if (handlerThread != null) {
-            try {
-                handlerThread.quitSafely();
-            } catch (Throwable ignored) {
+        synchronized (AUTOMATION_LOCK) {
+            disconnectAutomationLocked();
+            if (handlerThread != null) {
+                try {
+                    handlerThread.quitSafely();
+                } catch (Throwable ignored) {
+                }
             }
         }
     }
@@ -224,10 +299,9 @@ public final class AeroU2Main {
             if (reqLine == null || reqLine.trim().isEmpty()) {
                 return;
             }
-            // Drain headers
             String line;
             while ((line = br.readLine()) != null && !line.isEmpty()) {
-                // skip
+                // drain headers
             }
 
             String[] parts = reqLine.trim().split("\\s+");
@@ -243,17 +317,18 @@ public final class AeroU2Main {
 
             OutputStream out = client.getOutputStream();
             if ("/ping".equals(path)) {
-                String json = "{\"ok\":true,\"version\":\"" + VERSION + "\",\"pid\":" + Process.myPid() + ",\"connected\":" + (uiAutomation != null) + "}";
-                writeHTTP(out, 200, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
+                boolean healthy = isAutomationHealthy();
+                int code = healthy ? 200 : 503;
+                String json = "{\"ok\":" + healthy + ",\"version\":\"" + VERSION + "\",\"pid\":" + Process.myPid() + ",\"connected\":" + healthy + "}";
+                writeHTTP(out, code, "application/json; charset=utf-8", json.getBytes(StandardCharsets.UTF_8));
             } else if ("/dump".equals(path)) {
                 long waitIdleMs = parseQueryLong(query, "waitIdle", 0L);
-                if (waitIdleMs > 0 && uiAutomation != null) {
-                    try {
-                        uiAutomation.waitForIdle(Math.min(waitIdleMs, 500L), Math.min(waitIdleMs, 2000L));
-                    } catch (Throwable ignored) {
-                    }
+                String xml = dumpHierarchyXMLWithReconnect(waitIdleMs);
+                if (xml == null) {
+                    writeHTTP(out, 503, "application/json; charset=utf-8",
+                            "{\"ok\":false,\"error\":\"UiAutomation disconnected or returned empty tree\"}".getBytes(StandardCharsets.UTF_8));
+                    return;
                 }
-                String xml = dumpHierarchyXML();
                 writeHTTP(out, 200, "application/xml; charset=utf-8", xml.getBytes(StandardCharsets.UTF_8));
             } else if ("/toasts".equals(path)) {
                 boolean clear = "1".equals(parseQueryString(query, "clear"));
@@ -284,18 +359,80 @@ public final class AeroU2Main {
         }
     }
 
-    private static String dumpHierarchyXML() {
+    private static String dumpHierarchyXMLWithReconnect(long waitIdleMs) {
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                if (!isAutomationHealthy()) {
+                    initUiAutomation();
+                }
+                UiAutomation cur = uiAutomation;
+                if (cur == null) {
+                    return null;
+                }
+                if (waitIdleMs > 0) {
+                    try {
+                        cur.waitForIdle(Math.min(waitIdleMs, 500L), Math.min(waitIdleMs, 2000L));
+                    } catch (Throwable ignored) {
+                    }
+                }
+                // Flush stale accessibility cache on Android 13+ (API 33+)
+                try {
+                    Method clearCache = UiAutomation.class.getMethod("clearCache");
+                    clearCache.invoke(cur);
+                } catch (Throwable ignored) {
+                }
+                String xml = dumpHierarchyXML(cur);
+                if (xml != null) {
+                    return xml;
+                }
+            } catch (Throwable t) {
+                if (attempt == 0) {
+                    try {
+                        initUiAutomation();
+                        continue;
+                    } catch (Throwable ignored) {
+                    }
+                }
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static int queryDisplayRotation() {
+        try {
+            Class<?> dmgClazz = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Method getInst = dmgClazz.getDeclaredMethod("getInstance");
+            Object dmg = getInst.invoke(null);
+            Method getInfo = dmgClazz.getDeclaredMethod("getDisplayInfo", int.class);
+            Object info = getInfo.invoke(dmg, 0);
+            if (info != null) {
+                return info.getClass().getField("rotation").getInt(info);
+            }
+        } catch (Throwable ignored) {
+        }
+        return 0;
+    }
+
+    private static String dumpHierarchyXML(UiAutomation cur) {
         List<AccessibilityNodeInfo> roots = new ArrayList<AccessibilityNodeInfo>();
         try {
-            List<AccessibilityWindowInfo> windows = uiAutomation.getWindows();
+            List<AccessibilityWindowInfo> windows = cur.getWindows();
             if (windows != null && !windows.isEmpty()) {
                 for (AccessibilityWindowInfo win : windows) {
                     if (win == null) {
                         continue;
                     }
-                    AccessibilityNodeInfo r = win.getRoot();
-                    if (r != null) {
-                        roots.add(r);
+                    try {
+                        AccessibilityNodeInfo r = win.getRoot();
+                        if (r != null) {
+                            roots.add(r);
+                        }
+                    } finally {
+                        try {
+                            win.recycle();
+                        } catch (Throwable ignored) {
+                        }
                     }
                 }
             }
@@ -303,22 +440,30 @@ public final class AeroU2Main {
         }
 
         if (roots.isEmpty()) {
-            AccessibilityNodeInfo active = uiAutomation.getRootInActiveWindow();
+            AccessibilityNodeInfo active = cur.getRootInActiveWindow();
             if (active != null) {
                 roots.add(active);
             }
         }
+        if (roots.isEmpty()) {
+            return null;
+        }
 
         StringBuilder sb = new StringBuilder(16384);
         sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n");
-        sb.append("<hierarchy rotation=\"0\">\n");
+        sb.append("<hierarchy rotation=\"").append(queryDisplayRotation()).append("\">\n");
         int[] counter = new int[]{0};
-        for (int i = 0; i < roots.size(); i++) {
-            AccessibilityNodeInfo root = roots.get(i);
-            writeNodeXML(sb, root, i, counter);
-            try {
-                root.recycle();
-            } catch (Throwable ignored) {
+        try {
+            for (int i = 0; i < roots.size(); i++) {
+                AccessibilityNodeInfo root = roots.get(i);
+                writeNodeXML(sb, root, i, counter);
+            }
+        } finally {
+            for (AccessibilityNodeInfo root : roots) {
+                try {
+                    root.recycle();
+                } catch (Throwable ignored) {
+                }
             }
         }
         sb.append("</hierarchy>\n");
@@ -354,18 +499,24 @@ public final class AeroU2Main {
         appendAttr(sb, "bounds", "[" + bounds.left + "," + bounds.top + "][" + bounds.right + "," + bounds.bottom + "]");
 
         int childCount = node.getChildCount();
-        if (childCount <= 0) {
+        if (childCount <= 0 || counter[0] >= MAX_NODES) {
             sb.append(" />\n");
             return;
         }
         sb.append(">\n");
         for (int i = 0; i < childCount; i++) {
+            if (counter[0] >= MAX_NODES) {
+                break;
+            }
             AccessibilityNodeInfo child = node.getChild(i);
             if (child != null) {
-                writeNodeXML(sb, child, i, counter);
                 try {
-                    child.recycle();
-                } catch (Throwable ignored) {
+                    writeNodeXML(sb, child, i, counter);
+                } finally {
+                    try {
+                        child.recycle();
+                    } catch (Throwable ignored) {
+                    }
                 }
             }
         }
@@ -374,8 +525,20 @@ public final class AeroU2Main {
 
     private static void appendAttr(StringBuilder sb, String name, String val) {
         sb.append(' ').append(name).append("=\"");
-        for (int i = 0; i < val.length(); i++) {
+        int len = val.length();
+        for (int i = 0; i < len; i++) {
             char c = val.charAt(i);
+            // Strip unpaired UTF-16 surrogates and XML-illegal non-characters (0xFFFE/0xFFFF)
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(val.charAt(i + 1))) {
+                    sb.append(c).append(val.charAt(i + 1));
+                    i++;
+                }
+                continue;
+            }
+            if (Character.isLowSurrogate(c) || c == 0xFFFE || c == 0xFFFF) {
+                continue;
+            }
             switch (c) {
                 case '&': sb.append("&amp;"); break;
                 case '<': sb.append("&lt;"); break;
@@ -423,8 +586,19 @@ public final class AeroU2Main {
             return "";
         }
         StringBuilder sb = new StringBuilder(s.length() + 8);
-        for (int i = 0; i < s.length(); i++) {
+        int len = s.length();
+        for (int i = 0; i < len; i++) {
             char c = s.charAt(i);
+            if (Character.isHighSurrogate(c)) {
+                if (i + 1 < len && Character.isLowSurrogate(s.charAt(i + 1))) {
+                    sb.append(c).append(s.charAt(i + 1));
+                    i++;
+                }
+                continue;
+            }
+            if (Character.isLowSurrogate(c)) {
+                continue;
+            }
             switch (c) {
                 case '\\': sb.append("\\\\"); break;
                 case '"': sb.append("\\\""); break;
@@ -476,7 +650,7 @@ public final class AeroU2Main {
     }
 
     private static void writeHTTP(OutputStream out, int status, String contentType, byte[] body) throws IOException {
-        String reason = status == 200 ? "OK" : "Not Found";
+        String reason = status == 200 ? "OK" : (status == 503 ? "Service Unavailable" : "Not Found");
         ByteArrayOutputStream hdr = new ByteArrayOutputStream();
         String head = "HTTP/1.1 " + status + " " + reason + "\r\n"
                 + "Content-Type: " + contentType + "\r\n"

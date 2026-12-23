@@ -6,6 +6,7 @@ import (
 	"io"
 	"regexp"
 	"strings"
+	"time"
 )
 
 var wlanIPv4Re = regexp.MustCompile(`\b(?:inet(?:\s+addr:)?\s*)((?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3})\b`)
@@ -93,9 +94,9 @@ func (c *Client) EnableWirelessADB(ctx context.Context, serial string, port int)
 		return "", fmt.Errorf("adb wireless: invalid TCP port %d (expected 1024..65535)", port)
 	}
 
-	out, err := c.ShellCommand(ctx, serial, "ip -f inet addr show wlan0 2>/dev/null || ifconfig wlan0 2>/dev/null")
+	out, err := c.ShellCommand(ctx, serial, "ip -f inet addr show wlan0 2>/dev/null || ip -f inet addr show wlan1 2>/dev/null || ifconfig wlan0 2>/dev/null || ifconfig eth0 2>/dev/null")
 	if err != nil {
-		return "", fmt.Errorf("adb wireless: query wlan0 IP on %s: %w", serial, err)
+		return "", fmt.Errorf("adb wireless: query Wi-Fi IP on %s: %w", serial, err)
 	}
 	ip, ok := ParseAndroidWLANIP(out)
 	if !ok {
@@ -106,8 +107,27 @@ func (c *Client) EnableWirelessADB(ctx context.Context, serial string, port int)
 		return "", fmt.Errorf("adb wireless: enable tcpip %d on %s: %w", port, serial, err)
 	}
 	endpoint := fmt.Sprintf("%s:%d", ip, port)
-	if err := c.ConnectTCP(ctx, endpoint); err != nil {
-		return "", fmt.Errorf("adb wireless: connect %s: %w", endpoint, err)
+	var lastErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(time.Duration(attempt) * 800 * time.Millisecond):
+			}
+		} else if c.Addr() == DefaultServerAddr {
+			// Give adbd a short window to restart in TCP mode on physical USB devices.
+			select {
+			case <-ctx.Done():
+				return "", ctx.Err()
+			case <-time.After(1200 * time.Millisecond):
+			}
+		}
+		if err := c.ConnectTCP(ctx, endpoint); err == nil {
+			return endpoint, nil
+		} else {
+			lastErr = err
+		}
 	}
-	return endpoint, nil
+	return "", fmt.Errorf("adb wireless: connect %s: %w", endpoint, lastErr)
 }

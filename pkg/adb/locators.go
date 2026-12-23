@@ -19,6 +19,29 @@ func EnrichCompactSnapshot(res *protocol.UIHierarchyResult) {
 		PopulateNodeLocators(&res.Root)
 	}
 
+	resCounts := make(map[string]int)
+	descCounts := make(map[string]int)
+	textCounts := make(map[string]int)
+	var countWalk func(n *protocol.UINode)
+	countWalk = func(n *protocol.UINode) {
+		if n == nil {
+			return
+		}
+		if s := strings.TrimSpace(n.ResourceID); s != "" {
+			resCounts[s]++
+		}
+		if s := strings.TrimSpace(n.ContentDesc); s != "" {
+			descCounts[s]++
+		}
+		if s := strings.TrimSpace(n.Text); s != "" {
+			textCounts[s]++
+		}
+		for i := range n.Children {
+			countWalk(&n.Children[i])
+		}
+	}
+	countWalk(&res.Root)
+
 	elements := make([]protocol.CompactUIElement, 0, 64)
 	hasher := sha256.New()
 	_, _ = fmt.Fprintf(hasher, "%s|%dx%d|%s\n", res.Serial, res.Width, res.Height, res.DumpSource)
@@ -40,28 +63,48 @@ func EnrichCompactSnapshot(res *protocol.UIHierarchyResult) {
 			cx := n.Bounds.Left + w/2
 			cy := n.Bounds.Top + h/2
 
+			resID := strings.TrimSpace(n.ResourceID)
+			desc := strings.TrimSpace(n.ContentDesc)
+			txt := strings.TrimSpace(n.Text)
+
 			strategy := protocol.LocatorXPath
 			selector := n.Locators.XPath
+			unique := selector != ""
 			switch {
-			case strings.TrimSpace(n.ResourceID) != "":
+			case resID != "" && resCounts[resID] == 1:
 				strategy = protocol.LocatorID
-				selector = n.ResourceID
-			case strings.TrimSpace(n.ContentDesc) != "":
+				selector = resID
+				unique = true
+			case desc != "" && descCounts[desc] == 1:
 				strategy = protocol.LocatorAccessibilityID
-				selector = n.ContentDesc
-			case strings.TrimSpace(n.Text) != "":
+				selector = desc
+				unique = true
+			case txt != "" && textCounts[txt] == 1:
 				strategy = protocol.LocatorText
-				selector = n.Text
+				selector = txt
+				unique = true
+			case resID != "":
+				strategy = protocol.LocatorID
+				selector = resID
+				unique = false
+			case desc != "":
+				strategy = protocol.LocatorAccessibilityID
+				selector = desc
+				unique = false
+			case txt != "":
+				strategy = protocol.LocatorText
+				selector = txt
+				unique = false
 			}
 
 			elements = append(elements, protocol.CompactUIElement{
 				Ref:                 ref,
 				NodeID:              n.ID,
-				Text:                strings.TrimSpace(n.Text),
-				ContentDesc:         strings.TrimSpace(n.ContentDesc),
-				ResourceID:          strings.TrimSpace(n.ResourceID),
+				Text:                txt,
+				ContentDesc:         desc,
+				ResourceID:          resID,
 				ClassName:           n.ClassName,
-				Clickable:           n.Clickable || editable || interactive,
+				Clickable:           n.Clickable || editable,
 				Editable:            editable,
 				Scrollable:          n.Scrollable,
 				Bounds:              n.Bounds,
@@ -69,6 +112,7 @@ func EnrichCompactSnapshot(res *protocol.UIHierarchyResult) {
 				CenterY:             cy,
 				RecommendedStrategy: strategy,
 				RecommendedSelector: selector,
+				RecommendedUnique:   unique,
 			})
 			_, _ = fmt.Fprintf(hasher, "%s|%s|%s|%s|%d,%d,%d,%d\n",
 				ref, n.ClassName, strings.TrimSpace(n.ResourceID), strings.TrimSpace(n.Text)+"/"+strings.TrimSpace(n.ContentDesc),

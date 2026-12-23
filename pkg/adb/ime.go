@@ -37,7 +37,7 @@ func IsAeroTestIME(imeID string) bool {
 }
 
 // ShouldRestoreIME returns true for real user/system keyboards that should be restored when a session ends.
-// Skips AeroTestIME itself and leftover legacy SonicKeyboard entries.
+// Skips AeroTestIME itself and known automation helper keyboards.
 func ShouldRestoreIME(imeID string) bool {
 	s := strings.TrimSpace(imeID)
 	if s == "" || s == "null" || !strings.Contains(s, "/") {
@@ -67,13 +67,16 @@ func BuildAeroTestIMEClipboardCmd(text string, paste bool) string {
 	return fmt.Sprintf("am broadcast -a %s --es text '%s' --ez paste %t", aeroTestIMEActionClipboardSet, b64, paste)
 }
 
-// BuildAeroTestIMEKeyActionCmd constructs a broadcast command for IME editor actions (enter/search/go/next/done/send/delete).
+// BuildAeroTestIMEKeyActionCmd constructs a shell-safe broadcast command for IME editor actions
+// (enter/search/go/next/done/send/delete). Unrecognized action tokens are rejected.
 func BuildAeroTestIMEKeyActionCmd(action string) string {
 	clean := strings.TrimSpace(strings.ToLower(action))
-	if clean == "" {
+	switch clean {
+	case "enter", "search", "go", "next", "done", "send", "delete":
+		return fmt.Sprintf("am broadcast -a %s --es action '%s'", aeroTestIMEActionKeyAction, clean)
+	default:
 		return ""
 	}
-	return fmt.Sprintf("am broadcast -a %s --es action '%s'", aeroTestIMEActionKeyAction, clean)
 }
 
 // EnsureAeroTestIME verifies that AeroTestIME is installed on `serial` (installing from localAPKPath

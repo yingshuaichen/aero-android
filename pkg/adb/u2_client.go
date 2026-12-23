@@ -21,7 +21,7 @@ const (
 	AeroU2RemoteDexPath   = "/data/local/tmp/aero-u2.dex"
 	aeroU2PingTimeout     = 450 * time.Millisecond
 	aeroU2DumpTimeout     = 2200 * time.Millisecond
-	aeroU2BootWaitTimeout = 1500 * time.Millisecond
+	aeroU2BootWaitTimeout = 1800 * time.Millisecond
 	aeroU2CircuitBackoff  = 30 * time.Second
 )
 
@@ -30,8 +30,23 @@ type u2BreakerState struct {
 	disabledTil map[string]time.Time
 }
 
-var globalU2Breaker = &u2BreakerState{
-	disabledTil: make(map[string]time.Time),
+var (
+	globalU2Breaker = &u2BreakerState{
+		disabledTil: make(map[string]time.Time),
+	}
+	u2StartLocksMu sync.Mutex
+	u2StartLocks   = make(map[string]*sync.Mutex)
+)
+
+func u2LockForSerial(serial string) *sync.Mutex {
+	u2StartLocksMu.Lock()
+	defer u2StartLocksMu.Unlock()
+	m, ok := u2StartLocks[serial]
+	if !ok {
+		m = &sync.Mutex{}
+		u2StartLocks[serial] = m
+	}
+	return m
 }
 
 func (b *u2BreakerState) isOpen(serial string) bool {
@@ -60,9 +75,14 @@ func (b *u2BreakerState) reset(serial string) {
 	b.mu.Unlock()
 }
 
+func isU2EnvDisabled() bool {
+	v := strings.TrimSpace(os.Getenv("AERO_ANDROID_DISABLE_U2"))
+	return strings.EqualFold(v, "1") || strings.EqualFold(v, "true")
+}
+
 func init() {
 	defaultGetU2Toasts = func(ctx context.Context, c *Client, serial string) ([]protocol.AndroidToastEvent, error) {
-		return c.fetchU2Toasts(ctx, serial)
+		return c.GetU2ToastsWithClear(ctx, serial, false)
 	}
 }
 
@@ -78,7 +98,7 @@ func (c *Client) newU2HTTPClient(serial string, timeout time.Duration) *http.Cli
 	}
 }
 
-// PingU2 checks whether the zero-install resident `aero-u2` agent is alive on `localabstract:aero_u2`.
+// PingU2 checks whether the zero-install resident `aero-u2` agent is alive and connected on `localabstract:aero_u2`.
 func (c *Client) PingU2(ctx context.Context, serial string) bool {
 	pCtx, cancel := context.WithTimeout(ctx, aeroU2PingTimeout)
 	defer cancel()
@@ -96,25 +116,57 @@ func (c *Client) PingU2(ctx context.Context, serial string) bool {
 		return false
 	}
 	var payload struct {
-		OK bool `json:"ok"`
+		OK        bool  `json:"ok"`
+		Connected *bool `json:"connected"`
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&payload); err != nil {
 		return false
 	}
-	return payload.OK
+	if !payload.OK {
+		return false
+	}
+	if payload.Connected != nil && !*payload.Connected {
+		return false
+	}
+	return true
 }
 
-// EnsureU2Running guarantees the zero-install `aero-u2.dex` resident daemon is pushed to `/data/local/tmp`
-// and serving `localabstract:aero_u2` without installing any APK.
+// StopU2 requests graceful shutdown of the resident `aero-u2` process on `serial`.
+func (c *Client) StopU2(ctx context.Context, serial string) error {
+	sCtx, cancel := context.WithTimeout(ctx, 1200*time.Millisecond)
+	defer cancel()
+	hc := c.newU2HTTPClient(serial, 1200*time.Millisecond)
+	req, err := http.NewRequestWithContext(sCtx, http.MethodPost, "http://localhost/shutdown", nil)
+	if err != nil {
+		return err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return err
+	}
+	_ = resp.Body.Close()
+	return nil
+}
+
+// EnsureU2Running guarantees the zero-install `aero-u2.dex` resident daemon is pushed read-only (0444)
+// to `/data/local/tmp` (Android 14–16 Safer DCL compliant) and serving `localabstract:aero_u2`.
 func (c *Client) EnsureU2Running(ctx context.Context, serial string) error {
 	serial = strings.TrimSpace(serial)
 	if serial == "" {
 		return errors.New("adb u2: serial must not be empty")
 	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("AERO_ANDROID_DISABLE_U2")), "1") ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("AERO_ANDROID_DISABLE_U2")), "true") {
+	if isU2EnvDisabled() {
 		return errors.New("adb u2: disabled via AERO_ANDROID_DISABLE_U2")
 	}
+	if c.PingU2(ctx, serial) {
+		return nil
+	}
+
+	mu := u2LockForSerial(serial)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// Re-check after acquiring per-serial startup lock.
 	if c.PingU2(ctx, serial) {
 		return nil
 	}
@@ -125,12 +177,24 @@ func (c *Client) EnsureU2Running(ctx context.Context, serial string) error {
 	if err != nil {
 		return err
 	}
-	if err := c.PushFile(ctx, serial, localDex, AeroU2RemoteDexPath, 0o644); err != nil {
+
+	// Best-effort shut down any stale disconnected instance and unlink previous read-only dex before re-pushing.
+	_ = c.StopU2(ctx, serial)
+	_, _ = c.ShellCommandWithTimeout(ctx, serial, "rm -f "+AeroU2RemoteDexPath, 1500*time.Millisecond)
+
+	// Mode 0444 (read-only) is mandatory on Android 14–16 (API 34+) Safer Dynamic Code Loading.
+	if err := c.PushFile(ctx, serial, localDex, AeroU2RemoteDexPath, 0o444); err != nil {
 		return fmt.Errorf("adb u2 push dex: %w", err)
 	}
 
-	launchCmd := fmt.Sprintf("CLASSPATH=%s app_process /data/local/tmp dev.aero.u2.AeroU2Main --socket %s >/dev/null 2>&1 &", AeroU2RemoteDexPath, AeroU2SocketName)
-	_, _ = c.ShellCommandWithTimeout(ctx, serial, launchCmd, 1500*time.Millisecond)
+	// Detach stdin/stdout/stderr with nohup so legacy shell PTY close (SIGHUP) never kills the daemon.
+	launchCmd := fmt.Sprintf(
+		"chmod 0444 %s 2>/dev/null; nohup sh -c 'CLASSPATH=%s app_process /data/local/tmp dev.aero.u2.AeroU2Main --socket %s' </dev/null >/dev/null 2>&1 &",
+		AeroU2RemoteDexPath, AeroU2RemoteDexPath, AeroU2SocketName,
+	)
+	if _, lErr := c.ShellCommandWithTimeout(ctx, serial, launchCmd, 1500*time.Millisecond); lErr != nil {
+		return fmt.Errorf("adb u2 launch: %w", lErr)
+	}
 
 	deadline := time.Now().Add(aeroU2BootWaitTimeout)
 	for time.Now().Before(deadline) {
@@ -148,41 +212,33 @@ func (c *Client) EnsureU2Running(ctx context.Context, serial string) error {
 
 // DumpUIHierarchyViaU2 fetches the multi-window UI hierarchy XML directly from `localabstract:aero_u2`
 // with `waitIdle=0` (typically 80–200ms, never hanging on animations/videos).
+// On cold start it automatically pushes & launches zero-install `aero-u2.dex` once, tripping a 30s
+// circuit breaker if the device/ROM rejects UiAutomation so fallback engines take over seamlessly.
 func (c *Client) DumpUIHierarchyViaU2(ctx context.Context, serial string, fallbackWidth, fallbackHeight int, waitIdleMs int) (protocol.UIHierarchyResult, error) {
+	if isU2EnvDisabled() {
+		return protocol.UIHierarchyResult{}, errors.New("adb u2: disabled via AERO_ANDROID_DISABLE_U2")
+	}
 	if globalU2Breaker.isOpen(serial) {
 		return protocol.UIHierarchyResult{}, errors.New("adb u2: circuit breaker open")
 	}
-	if !c.PingU2(ctx, serial) {
-		if err := c.EnsureU2Running(ctx, serial); err != nil {
+
+	rawXML, err := c.fetchU2DumpXML(ctx, serial, waitIdleMs)
+	if err != nil {
+		// Cold start or evicted UiAutomation: ensure resident daemon is running and retry once.
+		if bootErr := c.EnsureU2Running(ctx, serial); bootErr != nil {
+			globalU2Breaker.trip(serial, aeroU2CircuitBackoff)
+			return protocol.UIHierarchyResult{}, bootErr
+		}
+		rawXML, err = c.fetchU2DumpXML(ctx, serial, waitIdleMs)
+		if err != nil {
 			globalU2Breaker.trip(serial, aeroU2CircuitBackoff)
 			return protocol.UIHierarchyResult{}, err
 		}
 	}
 
-	dCtx, cancel := context.WithTimeout(ctx, aeroU2DumpTimeout)
-	defer cancel()
-	hc := c.newU2HTTPClient(serial, aeroU2DumpTimeout)
-	url := fmt.Sprintf("http://localhost/dump?waitIdle=%d", max(0, waitIdleMs))
-	req, err := http.NewRequestWithContext(dCtx, http.MethodGet, url, nil)
-	if err != nil {
-		return protocol.UIHierarchyResult{}, err
-	}
-	resp, err := hc.Do(req)
-	if err != nil {
-		globalU2Breaker.trip(serial, aeroU2CircuitBackoff)
-		return protocol.UIHierarchyResult{}, fmt.Errorf("adb u2 dump request: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		globalU2Breaker.trip(serial, aeroU2CircuitBackoff)
-		return protocol.UIHierarchyResult{}, fmt.Errorf("adb u2 dump HTTP %d", resp.StatusCode)
-	}
-	rawXML, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return protocol.UIHierarchyResult{}, err
-	}
 	res, err := ParseUIAutomatorXML(serial, string(rawXML), fallbackWidth, fallbackHeight)
 	if err != nil {
+		globalU2Breaker.trip(serial, aeroU2CircuitBackoff)
 		return protocol.UIHierarchyResult{}, err
 	}
 	res.DumpSource = protocol.UIDumpSourceAeroU2
@@ -191,7 +247,29 @@ func (c *Client) DumpUIHierarchyViaU2(ctx context.Context, serial string, fallba
 	return res, nil
 }
 
-func (c *Client) fetchU2Toasts(ctx context.Context, serial string) ([]protocol.AndroidToastEvent, error) {
+func (c *Client) fetchU2DumpXML(ctx context.Context, serial string, waitIdleMs int) ([]byte, error) {
+	dCtx, cancel := context.WithTimeout(ctx, aeroU2DumpTimeout)
+	defer cancel()
+	hc := c.newU2HTTPClient(serial, aeroU2DumpTimeout)
+	reqURL := fmt.Sprintf("http://localhost/dump?waitIdle=%d", max(0, waitIdleMs))
+	req, err := http.NewRequestWithContext(dCtx, http.MethodGet, reqURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("adb u2 dump request: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("adb u2 dump HTTP %d", resp.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+}
+
+// GetU2ToastsWithClear returns recent Android Toast events captured by resident `aero-u2`,
+// optionally clearing the device-side Toast ring buffer when `clear` is true.
+func (c *Client) GetU2ToastsWithClear(ctx context.Context, serial string, clear bool) ([]protocol.AndroidToastEvent, error) {
 	if !c.PingU2(ctx, serial) {
 		if err := c.EnsureU2Running(ctx, serial); err != nil {
 			return []protocol.AndroidToastEvent{}, nil
@@ -200,7 +278,11 @@ func (c *Client) fetchU2Toasts(ctx context.Context, serial string) ([]protocol.A
 	tCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	hc := c.newU2HTTPClient(serial, 2*time.Second)
-	req, err := http.NewRequestWithContext(tCtx, http.MethodGet, "http://localhost/toasts", nil)
+	endpoint := "http://localhost/toasts"
+	if clear {
+		endpoint += "?clear=1"
+	}
+	req, err := http.NewRequestWithContext(tCtx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, err
 	}

@@ -8,7 +8,7 @@ if ($env:AERO_ANDROID_VERSION) {
   $Tag = $env:AERO_ANDROID_VERSION
 } else {
   try {
-    $Resp = Invoke-WebRequest -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
+    $Resp = Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/$Repo/releases/latest" -MaximumRedirection 0 -ErrorAction SilentlyContinue
     $Loc = $Resp.Headers["Location"]
     if ($Loc -and $Loc -match "/releases/tag/([^/?#]+)") {
       $Tag = $Matches[1]
@@ -34,8 +34,17 @@ New-Item -ItemType Directory -Path $TmpDir -Force | Out-Null
 
 try {
   $ZipPath = Join-Path $TmpDir $Archive
+  $SumsPath = Join-Path $TmpDir "SHA256SUMS.txt"
   Write-Host "[aero-android] downloading $Archive..."
-  Invoke-WebRequest -Uri "$BaseUrl/$Archive" -OutFile $ZipPath
+  Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/$Archive" -OutFile $ZipPath
+  Invoke-WebRequest -UseBasicParsing -Uri "$BaseUrl/SHA256SUMS.txt" -OutFile $SumsPath
+
+  $Line = Get-Content $SumsPath | Where-Object { $_ -match ("\s+" + [regex]::Escape($Archive) + "$") } | Select-Object -First 1
+  if (-not $Line) { throw "SHA256SUMS.txt missing checksum entry for $Archive" }
+  $Expected = ($Line -split "\s+")[0].ToLowerInvariant()
+  $Actual = (Get-FileHash -Algorithm SHA256 -Path $ZipPath).Hash.ToLowerInvariant()
+  if ($Actual -ne $Expected) { throw "SHA-256 verification failed for $Archive" }
+
   Expand-Archive -Path $ZipPath -DestinationPath $TmpDir -Force
   New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
   Copy-Item (Join-Path $TmpDir "aero-android.exe") (Join-Path $InstallDir "aero-android.exe") -Force

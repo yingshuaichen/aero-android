@@ -69,6 +69,10 @@ jobs:
           INPUT_TAG: ${{ github.event.inputs.tag_name }}
         run: |
           TAG="${INPUT_TAG:-${GITHUB_REF_NAME}}"
-          gh release create "${TAG}" release-assets/* \
-            --title "aero-android ${TAG}" \
-            --generate-notes
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "aero-android ${TAG}" \
+              --generate-notes
+          fi

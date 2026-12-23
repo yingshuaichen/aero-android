@@ -37,18 +37,18 @@ var (
 
 // DumpUIHierarchy inspects the active screen UI hierarchy on `serial`.
 // Delegates to DumpUIHierarchyDualEngine:
-// Engine 0 (fast primary when yadb is deployed): `yadb` via `app_process` (2.5s timeout, bypasses idle-wait hangs).
-// Engine 1 (fallback): `uiautomator dump --compressed` (8s timeout).
-// Engine 2 (last resort): `dumpsys activity top` (5s timeout).
+// Engine 0 (fast primary): zero-install resident `aero-u2.dex` (`waitIdle=0`, ~80-200ms).
+// Engine 1 (fallback): `yadb` via `app_process` (2.5s timeout).
+// Engine 2 (fallback): `uiautomator dump --compressed` (8s timeout).
+// Engine 3 (last resort): `dumpsys activity top` (5s timeout).
 func (c *Client) DumpUIHierarchy(ctx context.Context, serial string, fallbackWidth, fallbackHeight int) (protocol.UIHierarchyResult, error) {
 	res, _, err := c.DumpUIHierarchyDualEngine(ctx, serial, fallbackWidth, fallbackHeight)
 	return res, err
 }
 
-// DumpUIHierarchyDualEngine performs dual-engine UI hierarchy extraction:
-// tries `yadb` (`app_process`) first when present on device or configured via `AEROTEST_YADB_JAR`,
-// and seamlessly falls back to `uiautomator dump` (returning degraded engine `"uiautomator_fallback"`),
-// then `dumpsys activity top` (`"dumpsys_fallback"`).
+// DumpUIHierarchyDualEngine performs multi-engine UI hierarchy extraction:
+// tries zero-install resident `aero-u2.dex` first, falling back seamlessly through
+// `yadb` -> `uiautomator dump` (`"uiautomator_fallback"`) -> `dumpsys activity top`.
 func (c *Client) DumpUIHierarchyDualEngine(ctx context.Context, serial string, fallbackWidth, fallbackHeight int) (protocol.UIHierarchyResult, string, error) {
 	serial = strings.TrimSpace(serial)
 	if serial == "" {
@@ -56,7 +56,7 @@ func (c *Client) DumpUIHierarchyDualEngine(ctx context.Context, serial string, f
 	}
 
 	// Engine 0: Zero-install resident `aero-u2.dex` over localabstract:aero_u2 (waitIdle=0, ~80-200ms).
-	if c.PingU2(ctx, serial) {
+	if !isU2EnvDisabled() && !globalU2Breaker.isOpen(serial) {
 		if res, u2Err := c.DumpUIHierarchyViaU2(ctx, serial, fallbackWidth, fallbackHeight, 0); u2Err == nil {
 			return res, protocol.UIDumpSourceAeroU2, nil
 		}

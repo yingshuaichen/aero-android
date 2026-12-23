@@ -52,10 +52,11 @@ type Manager struct {
 	disableAudio bool
 	enableU2     bool
 
-	mu        sync.RWMutex
-	snapshots map[string]protocol.UIHierarchyResult
-	sessions  map[string]*scrcpy.Session
-	u2Active  map[string]bool
+	mu         sync.RWMutex
+	snapshots  map[string]protocol.UIHierarchyResult
+	sessions   map[string]*scrcpy.Session
+	u2Active   map[string]bool
+	screenDims map[string][2]int
 }
 
 // NewManager constructs an Android Manager with sensible defaults.
@@ -79,7 +80,25 @@ func NewManager(cfg ManagerConfig) *Manager {
 		snapshots:    make(map[string]protocol.UIHierarchyResult),
 		sessions:     make(map[string]*scrcpy.Session),
 		u2Active:     make(map[string]bool),
+		screenDims:   make(map[string][2]int),
 	}
+}
+
+// Close tears down all active Scrcpy sessions managed by this Manager.
+func (m *Manager) Close() error {
+	m.mu.Lock()
+	active := make([]*scrcpy.Session, 0, len(m.sessions))
+	for k, s := range m.sessions {
+		if s != nil {
+			active = append(active, s)
+		}
+		delete(m.sessions, k)
+	}
+	m.mu.Unlock()
+	for _, s := range active {
+		_ = s.Stop()
+	}
+	return nil
 }
 
 // ADB returns the underlying pure-Go ADB Smart Socket Client.
@@ -299,9 +318,13 @@ func (m *Manager) InspectStatus(ctx context.Context, serial string) (protocol.An
 	imeOut, _ := m.adb.ShellCommandWithTimeout(ctx, ser, "pm path "+adb.AeroTestIMEPackage, 3*time.Second)
 	imeOK := strings.Contains(imeOut, "package:")
 
-	m.mu.RLock()
-	u2OK := m.u2Active[ser]
-	m.mu.RUnlock()
+	u2OK := m.adb.PingU2(ctx, ser)
+	m.mu.Lock()
+	m.u2Active[ser] = u2OK
+	if snap.Width > 0 && snap.Height > 0 {
+		m.screenDims[ser] = [2]int{snap.Width, snap.Height}
+	}
+	m.mu.Unlock()
 
 	uiEngine := "yadb/uiautomator/dumpsys"
 	if u2OK {
@@ -334,15 +357,24 @@ func (m *Manager) Screenshot(ctx context.Context, serial string) ([]byte, string
 	if err != nil {
 		return nil, "", err
 	}
-	conn, err := m.adb.DialDeviceService(ctx, ser, "exec:screencap -p")
+	sCtx := ctx
+	if _, hasDL := ctx.Deadline(); !hasDL {
+		var cancel context.CancelFunc
+		sCtx, cancel = context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+	}
+	conn, err := m.adb.DialDeviceService(sCtx, ser, "exec:screencap -p")
 	if err != nil {
 		// Fallback to shell screencap -p if exec: is unsupported on very old Android builds.
-		conn, err = m.adb.OpenShellStream(ctx, ser, "screencap -p")
+		conn, err = m.adb.OpenShellStream(sCtx, ser, "screencap -p")
 		if err != nil {
 			return nil, "", fmt.Errorf("android screenshot on %s: %w", ser, err)
 		}
 	}
 	defer conn.Close()
+	if dl, ok := sCtx.Deadline(); ok {
+		_ = conn.SetReadDeadline(dl)
+	}
 
 	raw, err := io.ReadAll(io.LimitReader(conn, 32<<20))
 	if err != nil {
@@ -359,6 +391,35 @@ func (m *Manager) Screenshot(ctx context.Context, serial string) ([]byte, string
 	return raw[pngIdx:], "image/png", nil
 }
 
+func (m *Manager) cachedScreenDims(ctx context.Context, ser string) (int, int) {
+	m.mu.RLock()
+	dims, ok := m.screenDims[ser]
+	m.mu.RUnlock()
+	if ok && dims[0] > 0 && dims[1] > 0 {
+		return dims[0], dims[1]
+	}
+	// Lightweight single-command resolution lookup instead of full 11-command InspectDevice.
+	out, err := m.adb.ShellCommandWithTimeout(ctx, ser, "wm size", 2*time.Second)
+	if err == nil {
+		for _, line := range strings.Split(out, "\n") {
+			if idx := strings.IndexByte(line, ':'); idx >= 0 {
+				parts := strings.Split(strings.TrimSpace(line[idx+1:]), "x")
+				if len(parts) == 2 {
+					w, e1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+					h, e2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+					if e1 == nil && e2 == nil && w > 0 && h > 0 {
+						m.mu.Lock()
+						m.screenDims[ser] = [2]int{w, h}
+						m.mu.Unlock()
+						return w, h
+					}
+				}
+			}
+		}
+	}
+	return 0, 0
+}
+
 // DumpUI captures the active Android UI hierarchy (preferring zero-install resident aero-u2 when enabled,
 // falling back across yadb -> uiautomator dump -> dumpsys activity top), enriches compact `#E1..#En`
 // handles & `snapshotId`, and caches the snapshot for anti-popup guarding.
@@ -367,10 +428,7 @@ func (m *Manager) DumpUI(ctx context.Context, serial string) (protocol.UIHierarc
 	if err != nil {
 		return protocol.UIHierarchyResult{}, err
 	}
-	var fw, fh int
-	if snap, iErr := m.adb.InspectDevice(ctx, ser); iErr == nil {
-		fw, fh = snap.Width, snap.Height
-	}
+	fw, fh := m.cachedScreenDims(ctx, ser)
 	tree, _, err := m.adb.DumpUIHierarchyDualEngine(ctx, ser, fw, fh)
 	if err != nil {
 		return protocol.UIHierarchyResult{}, err
@@ -380,9 +438,14 @@ func (m *Manager) DumpUI(ctx context.Context, serial string) (protocol.UIHierarc
 		m.u2Active[ser] = true
 		m.mu.Unlock()
 	}
-	adb.EnrichCompactSnapshot(&tree)
+	if tree.SnapshotID == "" || len(tree.CompactElements) == 0 {
+		adb.EnrichCompactSnapshot(&tree)
+	}
 	m.mu.Lock()
 	m.snapshots[ser] = tree
+	if tree.Width > 0 && tree.Height > 0 {
+		m.screenDims[ser] = [2]int{tree.Width, tree.Height}
+	}
 	m.mu.Unlock()
 	return tree, nil
 }
@@ -525,9 +588,14 @@ func (m *Manager) ExecuteAction(ctx context.Context, pl protocol.AutomationActio
 		return protocol.AutomationActionResult{Message: "text input sent"}, nil
 
 	case protocol.AutomationActionClearText:
-		if _, err := m.adb.ShellCommand(ctx, ser, adb.BuildAeroTestIMEClearCmd()); err != nil {
-			_, _ = m.adb.ShellCommand(ctx, ser, "input keyevent 123 && input keyevent 67")
+		curIME, _ := m.adb.ShellCommandWithTimeout(ctx, ser, "settings get secure default_input_method", 2*time.Second)
+		if adb.IsAeroTestIME(curIME) {
+			if _, err := m.adb.ShellCommand(ctx, ser, adb.BuildAeroTestIMEClearCmd()); err == nil {
+				return protocol.AutomationActionResult{Message: "cleared text"}, nil
+			}
 		}
+		// Select-all + delete fallback works even when AeroTestIME is not active.
+		_, _ = m.adb.ShellCommand(ctx, ser, "input keyevent 123 && input keyevent --longpress 67")
 		return protocol.AutomationActionResult{Message: "cleared text"}, nil
 
 	case protocol.AutomationActionKeyEvent:
@@ -570,17 +638,29 @@ func (m *Manager) inputUTF8Text(ctx context.Context, serial, text string) error 
 		_, err := m.adb.ShellCommand(ctx, serial, "input text '"+escaped+"'")
 		return err
 	}
-	// Non-ASCII / Chinese / Emoji: activate embedded AeroTestIME and send Base64 broadcast.
-	imeAPK, err := m.deps.ResolveAeroTestIME()
-	if err == nil {
-		prevIME, actErr := adb.ActivateAeroTestIME(ctx, m.adb, imeAPK, serial)
-		if actErr == nil {
-			bErr := adb.SendTextViaAeroTestIME(ctx, m.adb, serial, text)
-			adb.RestoreIME(ctx, m.adb, serial, prevIME)
-			return bErr
-		}
+	// Non-ASCII / Chinese / Emoji: ensure embedded AeroTestIME is installed and active before broadcasting.
+	curIME, _ := m.adb.ShellCommandWithTimeout(ctx, serial, "settings get secure default_input_method", 2*time.Second)
+	if adb.IsAeroTestIME(curIME) {
+		return adb.SendTextViaAeroTestIME(ctx, m.adb, serial, text)
 	}
-	return adb.SendTextViaAeroTestIME(ctx, m.adb, serial, text)
+	imeAPK, err := m.deps.ResolveAeroTestIME()
+	if err != nil {
+		return fmt.Errorf("android UTF-8 input requires AeroTestIME: %w", err)
+	}
+	prevIME, actErr := adb.ActivateAeroTestIME(ctx, m.adb, imeAPK, serial)
+	if actErr != nil {
+		return fmt.Errorf("android UTF-8 input failed to activate AeroTestIME: %w", actErr)
+	}
+	bErr := adb.SendTextViaAeroTestIME(ctx, m.adb, serial, text)
+	// Allow InputConnection.commitText to flush before switching back to the user's keyboard.
+	select {
+	case <-ctx.Done():
+	case <-time.After(150 * time.Millisecond):
+	}
+	restoreCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	adb.RestoreIME(restoreCtx, m.adb, serial, prevIME)
+	cancel()
+	return bErr
 }
 
 // PressNamedKey translates readable Android key names to standard Android keycodes.
@@ -822,33 +902,19 @@ func (m *Manager) PushFile(ctx context.Context, serial, localPath, targetDir str
 	return protocol.FilePushResult{RemotePath: remotePath, SizeBytes: info.Size()}, nil
 }
 
-// PullFile reads a file from the Android device (capped at 20 MiB).
+// PullFile reads a file from the Android device over binary-safe pure-Go ADB `sync:` RECV (capped at 20 MiB).
 func (m *Manager) PullFile(ctx context.Context, serial, remotePath string) ([]byte, error) {
 	ser, err := m.ResolveSerial(ctx, serial)
 	if err != nil {
 		return nil, err
 	}
-	clean := strings.TrimSpace(remotePath)
-	if clean == "" || !strings.HasPrefix(clean, "/") || strings.Contains(clean, "..") || strings.ContainsAny(clean, "\x00\r\n") {
-		return nil, fmt.Errorf("android pull file: invalid remote path %q", remotePath)
+	pCtx := ctx
+	if _, hasDL := ctx.Deadline(); !hasDL {
+		var cancel context.CancelFunc
+		pCtx, cancel = context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
 	}
-	const maxBytes = 20 << 20
-	conn, err := m.adb.DialDeviceService(ctx, ser, "exec:cat '"+strings.ReplaceAll(clean, "'", `'\''`)+"'")
-	if err != nil {
-		conn, err = m.adb.OpenShellStream(ctx, ser, "cat '"+strings.ReplaceAll(clean, "'", `'\''`)+"'")
-		if err != nil {
-			return nil, err
-		}
-	}
-	defer conn.Close()
-	data, err := io.ReadAll(io.LimitReader(conn, maxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if int64(len(data)) > maxBytes {
-		return nil, fmt.Errorf("android pull file %q exceeds 20 MiB limit", clean)
-	}
-	return data, nil
+	return m.adb.PullFile(pCtx, ser, remotePath, 20<<20)
 }
 
 // EnableWirelessADB switches a USB Android device into Wi-Fi TCP/IP ADB mode and connects.

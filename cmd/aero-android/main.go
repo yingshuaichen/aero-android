@@ -22,8 +22,8 @@ import (
 	"github.com/yingshuaichen/aero-android/pkg/server"
 )
 
-// version can be overridden at build time via -ldflags "-X main.version=0.2.0".
-var version = "0.2.0"
+// version can be overridden at build time via -ldflags "-X main.version=0.3.0".
+var version = "0.3.0"
 
 func main() {
 	os.Exit(run(os.Args[1:]))
@@ -119,10 +119,14 @@ func runServe(ctx context.Context, args []string) int {
 	}
 	defer srv.Close()
 
-	httpSrv := &http.Server{Addr: *listen, Handler: srv}
+	httpSrv := &http.Server{Addr: *listen, Handler: srv, ReadHeaderTimeout: 10 * time.Second}
 	urlStr := "http://" + *listen
 	if strings.HasPrefix(*listen, ":") {
 		urlStr = "http://127.0.0.1" + *listen
+	} else if strings.HasPrefix(*listen, "0.0.0.0:") {
+		urlStr = "http://127.0.0.1:" + strings.TrimPrefix(*listen, "0.0.0.0:")
+	} else if strings.HasPrefix(*listen, "[::]:") {
+		urlStr = "http://127.0.0.1:" + strings.TrimPrefix(*listen, "[::]:")
 	}
 	fmt.Printf("aero-android %s listening on %s\n", version, urlStr)
 	fmt.Printf("  Web Remote (60fps Scrcpy + 48kHz Audio · Multi-Tab Pool): %s\n", urlStr)

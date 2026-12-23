@@ -17,13 +17,15 @@ import (
 const (
 	DefaultLocalServerURL = "http://127.0.0.1:8787"
 	localProbeTimeout     = 350 * time.Millisecond
-	proxyRequestTimeout   = 90 * time.Second
+	proxyRequestTimeout   = 180 * time.Second
 )
+
+var errProxyDialFailed = errors.New("proxy dial failed before request dispatch")
 
 // ServeStdioSmart runs `aero-android mcp` over stdio with automatic local-server sharing:
 //   - When `serverURL` points to a running `aero-android up` instance (verified via `/api/v1/health`),
 //     JSON-RPC requests are forwarded transparently to `<serverURL>/api/v1/mcp` so the AI client
-//     shares the active `uitest` daemon & multi-tab stream pool with open browser tabs.
+//     shares the active ADB/Scrcpy multi-tab stream pool with open browser tabs.
 //   - When no local server is running (or if it exits mid-session), it seamlessly runs headless in-process.
 func (s *Server) ServeStdioSmart(ctx context.Context, serverURL string, directOnly bool, stdin io.Reader, stdout, stderr io.Writer) error {
 	if stdin == nil || stdout == nil {
@@ -60,11 +62,27 @@ func (s *Server) ServeStdioSmart(ctx context.Context, serverURL string, directOn
 		if len(trimmed) > 0 {
 			handledViaProxy := false
 			if proxyActive {
+				var peek struct {
+					ID     json.RawMessage `json:"id"`
+					Method string          `json:"method"`
+				}
+				_ = json.Unmarshal(trimmed, &peek)
 				if err := forwardOneFrameHTTP(ctx, hc, endpoint, trimmed, outW); err == nil {
 					handledViaProxy = true
-				} else {
+				} else if errors.Is(err, errProxyDialFailed) || peek.Method != "tools/call" {
 					proxyActive = false
 					_, _ = fmt.Fprintf(stderr, "[aero-android mcp] running server at %s disconnected (%v); failing over to local headless mode\n", baseURL, err)
+				} else {
+					handledViaProxy = true
+					proxyActive = false
+					_, _ = fmt.Fprintf(stderr, "[aero-android mcp] proxy error during tools/call (%v); returning error without duplicate replay\n", err)
+					if len(peek.ID) > 0 && string(peek.ID) != "null" {
+						_ = writeSingleLineJSON(outW, &RPCResponse{
+							JSONRPC: "2.0",
+							ID:      peek.ID,
+							Error:   &RPCError{Code: -32000, Message: "shared aero-android server request failed: " + err.Error()},
+						})
+					}
 				}
 			}
 			if !handledViaProxy {
@@ -130,20 +148,26 @@ func forwardOneFrameHTTP(ctx context.Context, hc *http.Client, endpoint string, 
 	req.Header.Set("Content-Type", "application/json; charset=utf-8")
 	resp, err := hc.Do(req)
 	if err != nil {
+		if isConnectionRefusedError(err) {
+			return fmt.Errorf("%w: %v", errProxyDialFailed, err)
+		}
 		return err
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStdioLineBytes))
+	if resp.StatusCode == http.StatusAccepted {
+		return nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStdioLineBytes*4))
 	if err != nil {
 		return err
 	}
 	trimmed := bytes.TrimSpace(body)
-	if resp.StatusCode == http.StatusAccepted || len(trimmed) == 0 {
+	if len(trimmed) == 0 {
 		return nil
-	}
-	if resp.StatusCode >= 500 {
-		return fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, trimmed); err != nil {
@@ -154,6 +178,14 @@ func forwardOneFrameHTTP(ctx context.Context, hc *http.Client, endpoint string, 
 		return err
 	}
 	return outW.Flush()
+}
+
+func isConnectionRefusedError(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "connection refused") || strings.Contains(low, "no such host")
 }
 
 func buildSmartHTTPClient(baseURL string) *http.Client {

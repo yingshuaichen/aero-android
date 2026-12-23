@@ -204,8 +204,9 @@ func (c *Client) EnrichPackagesMetadata(ctx context.Context, serial, localHelper
 	eCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 
-	// Ensure helper APK exists in /data/local/tmp (16 KB push takes ~1ms).
-	if err := c.PushFile(eCtx, serial, localHelperAPK, remoteAppMetaAPKPath, 0o644); err != nil {
+	// Ensure helper APK exists in /data/local/tmp as read-only 0444 (Android 14+ Safer DCL compliant).
+	_, _ = c.ShellCommandWithTimeout(eCtx, serial, "rm -f "+remoteAppMetaAPKPath, 1500*time.Millisecond)
+	if err := c.PushFile(eCtx, serial, localHelperAPK, remoteAppMetaAPKPath, 0o444); err != nil {
 		return
 	}
 
@@ -213,7 +214,7 @@ func (c *Client) EnrichPackagesMetadata(ctx context.Context, serial, localHelper
 	if includeSystem {
 		modeArg = "all"
 	}
-	out, err := c.ShellCommand(eCtx, serial, "CLASSPATH="+remoteAppMetaAPKPath+" app_process / dev.aerotest.ime.AppMetaDumper "+modeArg)
+	out, err := c.ShellCommandWithTimeout(eCtx, serial, "CLASSPATH="+remoteAppMetaAPKPath+" app_process / dev.aerotest.ime.AppMetaDumper "+modeArg, 8*time.Second)
 	if err != nil || strings.TrimSpace(out) == "" {
 		return
 	}
