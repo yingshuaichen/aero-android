@@ -26,6 +26,8 @@ const (
 	EmbeddedScrcpyServerSHA256  = "a23c5659f36c260f105c022d27bcb3eafffa26070e7baa9eda66d01377a1adba"
 	EmbeddedAeroTestIMEVersion  = "v0.5.1"
 	EmbeddedAeroTestIMESHA256   = "10d0544ea7de279bf8a7a89dbc2c8b53b2ea50fe5f17bac429d0f5a793ecb59e"
+	EmbeddedAeroU2Version       = "v0.2.0"
+	EmbeddedAeroU2SHA256        = "e26f057823febf3ee349a582f1061ab6bbcc39e07c92f66542190c52722a782c"
 	DefaultMirrorBaseURL        = "https://dl.google.com/android/repository"
 	DefaultDownloadTimeout      = 2 * time.Minute
 
@@ -38,6 +40,9 @@ var embeddedScrcpyServer []byte
 
 //go:embed assets/aerotest-ime.apk
 var embeddedAeroTestIME []byte
+
+//go:embed assets/aero-u2.dex
+var embeddedAeroU2Dex []byte
 
 // Config customizes dependency lookup and download behavior.
 type Config struct {
@@ -155,6 +160,42 @@ func (m *Manager) ResolveAeroTestIME() (string, error) {
 	}
 	if !fileMatchesSHA256(cachePath, EmbeddedAeroTestIMESHA256) {
 		return "", errors.New("deps: extracted aerotest-ime.apk failed post-write sha256 verification")
+	}
+	return cachePath, nil
+}
+
+// ResolveAeroU2Dex extracts and SHA-256 verifies the embedded zero-install resident `aero-u2.dex`
+// agent (< 15 KB) into `<homeDir>/cache/aero-u2-v0.2.0.dex` (with optional `AERO_ANDROID_U2_DEX_PATH` override).
+func (m *Manager) ResolveAeroU2Dex() (string, error) {
+	if envPath := strings.TrimSpace(os.Getenv("AERO_ANDROID_U2_DEX_PATH")); envPath != "" {
+		if isRegularFile(envPath) {
+			return envPath, nil
+		}
+	}
+
+	homeDir, err := m.HomeDir()
+	if err != nil {
+		return "", err
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	cachePath := filepath.Join(homeDir, "cache", "aero-u2-"+EmbeddedAeroU2Version+".dex")
+	if fileMatchesSHA256(cachePath, EmbeddedAeroU2SHA256) {
+		return cachePath, nil
+	}
+
+	sum := sha256.Sum256(embeddedAeroU2Dex)
+	if got := hex.EncodeToString(sum[:]); !strings.EqualFold(got, EmbeddedAeroU2SHA256) {
+		return "", fmt.Errorf("deps: embedded aero-u2.dex sha256 mismatch: got %s, want %s", got, EmbeddedAeroU2SHA256)
+	}
+
+	if err := writeBytesAtomic(cachePath, embeddedAeroU2Dex, 0o644); err != nil {
+		return "", fmt.Errorf("deps: extract embedded aero-u2.dex: %w", err)
+	}
+	if !fileMatchesSHA256(cachePath, EmbeddedAeroU2SHA256) {
+		return "", errors.New("deps: extracted aero-u2.dex failed post-write sha256 verification")
 	}
 	return cachePath, nil
 }

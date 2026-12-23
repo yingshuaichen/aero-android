@@ -178,6 +178,21 @@ func (m *Manager) Doctor(ctx context.Context) []DoctorReportItem {
 		})
 	}
 
+	// 2B. Embedded zero-install aero-u2.dex
+	if dexPath, err := m.deps.ResolveAeroU2Dex(); err == nil {
+		checks = append(checks, DoctorReportItem{
+			ID:      "aero_u2",
+			Status:  "ok",
+			Summary: fmt.Sprintf("Embedded zero-install aero-u2.dex %s verified (SHA-256) at %s", deps.EmbeddedAeroU2Version, dexPath),
+		})
+	} else {
+		checks = append(checks, DoctorReportItem{
+			ID:      "aero_u2",
+			Status:  "warn",
+			Summary: fmt.Sprintf("Embedded aero-u2.dex unavailable: %v", err),
+		})
+	}
+
 	// 3. ADB Smart Socket reachability
 	states, listErr := m.adb.ListDevices(ctx)
 	if listErr != nil {

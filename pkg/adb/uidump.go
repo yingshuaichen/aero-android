@@ -55,7 +55,14 @@ func (c *Client) DumpUIHierarchyDualEngine(ctx context.Context, serial string, f
 		return protocol.UIHierarchyResult{}, "", errors.New("adb ui dump: device serial must not be empty")
 	}
 
-	// Engine 0: fast yadb app_process dump (2.5s short timeout to prevent dynamic carousel/timer hangs).
+	// Engine 0: Zero-install resident `aero-u2.dex` over localabstract:aero_u2 (waitIdle=0, ~80-200ms).
+	if c.PingU2(ctx, serial) {
+		if res, u2Err := c.DumpUIHierarchyViaU2(ctx, serial, fallbackWidth, fallbackHeight, 0); u2Err == nil {
+			return res, protocol.UIDumpSourceAeroU2, nil
+		}
+	}
+
+	// Engine 1: fast yadb app_process dump (2.5s short timeout to prevent dynamic carousel/timer hangs).
 	if c.ensureYADBAvailable(ctx, serial) {
 		yadbOut, yadbErr := c.ShellCommandWithTimeout(ctx, serial, yadbDumpCmd, yadbDumpTimeout)
 		if yadbErr == nil {
