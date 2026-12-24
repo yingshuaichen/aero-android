@@ -45,11 +45,28 @@ Controlling real Android devices for development, CI regression, and AI coding a
 
 ## Quick Start
 
-### 1. One-Line Install or Build from Source
+### 1. Install via `npx` / Homebrew / Scoop / One-Line Script / Go
 
 ```bash
-# macOS & Linux (with SHA-256 verification)
+# Option A: Zero-install via npx
+npx -y aero-android up
+# China mirror: npx --registry=https://registry.npmmirror.com -y aero-android up
+
+# Option B: Homebrew (macOS & Linux)
+brew install yingshuaichen/tap/aero-android
+
+# Option C: Scoop (Windows)
+scoop bucket add aerotest https://github.com/yingshuaichen/scoop-bucket
+scoop install aero-android
+
+# Option D: One-line script (macOS / Linux, SHA-256 verified + auto China mirror fallback)
 curl -fsSL https://raw.githubusercontent.com/yingshuaichen/aero-android/main/scripts/install.sh | sh
+
+# Option E: Windows PowerShell
+irm https://raw.githubusercontent.com/yingshuaichen/aero-android/main/scripts/install.ps1 | iex
+
+# Option F: Go install (requires Go 1.24+)
+go install github.com/yingshuaichen/aero-android/cmd/aero-android@latest
 ```
 
 Or build from source (requires Go 1.24+, zero CGO):
@@ -63,7 +80,7 @@ make build
 ### 2. Launch 60fps Multi-Tab Web Remote, `#E1` Inspector, WebView CDP &amp; HTTP MCP
 
 ```bash
-./bin/aero-android up
+npx -y aero-android up
 # Opens http://127.0.0.1:8787
 #   - 60fps WebCodecs GPU H.264 + 48kHz WebAudio 2ch remote control
 #   - Multi-Tab Stream Pool + Multi-Device Grid Wall + WebM Recording
@@ -71,18 +88,32 @@ make build
 #   - Streamable HTTP MCP endpoint at http://127.0.0.1:8787/api/v1/mcp
 ```
 
-### 3. Connect AI Coding Agents (`Codex` / `Claude Code` / `Cursor` / `Trae` / `Antigravity`)
+### 3. Connect AI Coding Agents (Global &amp; Domestic MCP Clients)
 
 ```bash
-# Auto-backup existing config and register aero-android MCP
-aero-android mcp install --client codex
-aero-android mcp install --client claude-code
-aero-android mcp install --client cursor
-aero-android mcp install --client trae
-aero-android mcp install --client antigravity
+# Supported clients: cursor | claude-code | claude-desktop | codex | antigravity | trae | trae-cn |
+#                    windsurf | vscode | cline | roo-code | kiro | gemini-cli | qwen-code | opencode | cherry-studio
+npx -y aero-android mcp install --client cursor --npx
+npx -y aero-android mcp install --client claude-code --npx
+npx -y aero-android mcp install --client trae-cn --npx
+npx -y aero-android mcp install --client antigravity --npx
+npx -y aero-android mcp install --client windsurf --npx
 
-# Install official SKILL.md teaching agents #E1 refs, STALE_SNAPSHOT, WebView CDP & Toast checks
-aero-android skill install --target codex
+# Install official SKILL.md (codex | claude-code | antigravity | cursor | trae | windsurf | gemini-cli | qwen-code | opencode | agents | dir)
+npx -y aero-android skill install --target agents
+```
+
+Or paste the zero-install MCP JSON directly:
+
+```json
+{
+  "mcpServers": {
+    "aero-android": {
+      "command": "npx",
+      "args": ["-y", "aero-android", "mcp"]
+    }
+  }
+}
 ```
 
 ### 4. Everyday CLI &amp; CI Commands

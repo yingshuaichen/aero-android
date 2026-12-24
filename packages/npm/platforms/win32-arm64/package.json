@@ -1,0 +1,22 @@
+{
+  "name": "aero-android-win32-arm64",
+  "version": "0.3.1",
+  "description": "Precompiled aero-android binary for Windows ARM64",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://github.com/yingshuaichen/aero-android",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yingshuaichen/aero-android.git"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "bin",
+    "LICENSE"
+  ],
+  "preferUnplugged": true
+}

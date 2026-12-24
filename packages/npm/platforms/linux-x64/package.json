@@ -1,0 +1,22 @@
+{
+  "name": "aero-android-linux-x64",
+  "version": "0.3.1",
+  "description": "Precompiled aero-android binary for Linux x86_64 (amd64)",
+  "license": "AGPL-3.0-only",
+  "homepage": "https://github.com/yingshuaichen/aero-android",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yingshuaichen/aero-android.git"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "bin",
+    "LICENSE"
+  ],
+  "preferUnplugged": true
+}
