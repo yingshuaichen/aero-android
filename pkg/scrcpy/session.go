@@ -2376,8 +2376,8 @@ func ParseH264SPSDimensions(annexB []byte) (uint16, uint16, bool) {
 		cropUnitY = 2 - uint64(frameMbsOnlyFlag)
 	}
 
-	subW := uint64(cropLeft+cropRight) * cropUnitX
-	subH := uint64(cropTop+cropBottom) * cropUnitY
+	subW := (uint64(cropLeft) + uint64(cropRight)) * cropUnitX
+	subH := (uint64(cropTop) + uint64(cropBottom)) * cropUnitY
 	if subW >= width || subH >= height {
 		return 0, 0, false
 	}
