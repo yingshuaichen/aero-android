@@ -1,6 +1,6 @@
 {
   "name": "aero-android",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Pure-Go 6-in-1 Android control engine: ADB Smart Socket, 60fps Scrcpy + 48kHz audio pool, zero-install aero-u2.dex, CJK IME, WebView CDP & 24-tool MCP server",
   "license": "AGPL-3.0-only",
   "homepage": "https://github.com/yingshuaichen/aero-android",
@@ -37,9 +37,9 @@
     "aerotest"
   ],
   "optionalDependencies": {
-    "aero-android-darwin-arm64": "0.3.1",
-    "aero-android-darwin-x64": "0.3.1",
-    "aero-android-linux-x64": "0.3.1",
-    "aero-android-linux-arm64": "0.3.1"
+    "aero-android-darwin-arm64": "0.3.2",
+    "aero-android-darwin-x64": "0.3.2",
+    "aero-android-linux-x64": "0.3.2",
+    "aero-android-linux-arm64": "0.3.2"
   }
 }

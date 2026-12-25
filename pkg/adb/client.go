@@ -71,13 +71,15 @@ func NewClientWithConfig(cfg Config) *Client {
 	}
 }
 
-// Addr returns the target ADB daemon TCP address (`Config.Addr`, `AEROTEST_ADB_SERVER_ADDR`, or `127.0.0.1:5037`).
+// Addr returns the target ADB daemon TCP address (`Config.Addr`, `AERO_ANDROID_ADB_SERVER_ADDR`, `AEROTEST_ADB_SERVER_ADDR`, or `127.0.0.1:5037`).
 func (c *Client) Addr() string {
 	if explicit := strings.TrimSpace(c.cfg.Addr); explicit != "" {
 		return explicit
 	}
-	if envAddr := strings.TrimSpace(os.Getenv("AEROTEST_ADB_SERVER_ADDR")); envAddr != "" {
-		return envAddr
+	for _, key := range []string{"AERO_ANDROID_ADB_SERVER_ADDR", "AEROTEST_ADB_SERVER_ADDR"} {
+		if envAddr := strings.TrimSpace(os.Getenv(key)); envAddr != "" {
+			return envAddr
+		}
 	}
 	return DefaultServerAddr
 }

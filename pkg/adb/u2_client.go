@@ -76,8 +76,12 @@ func (b *u2BreakerState) reset(serial string) {
 }
 
 func isU2EnvDisabled() bool {
-	v := strings.TrimSpace(os.Getenv("AERO_ANDROID_DISABLE_U2"))
-	return strings.EqualFold(v, "1") || strings.EqualFold(v, "true")
+	for _, key := range []string{"AERO_ANDROID_DISABLE_U2", "AEROTEST_DISABLE_U2"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			return strings.EqualFold(v, "1") || strings.EqualFold(v, "true")
+		}
+	}
+	return false
 }
 
 func init() {

@@ -20,7 +20,9 @@ import (
 
 func TestResolveScrcpyServer_PriorityAndChecksum(t *testing.T) {
 	homeDir := t.TempDir()
+	t.Setenv("AERO_ANDROID_HOME", "")
 	t.Setenv("AEROTEST_HOME", homeDir)
+	t.Setenv("AERO_ANDROID_SCRCPY_SERVER_PATH", "")
 	t.Setenv("AEROTEST_SCRCPY_SERVER_PATH", "")
 
 	mgr := NewManager()
@@ -108,6 +110,7 @@ func TestResolveScrcpyServer_PriorityAndChecksum(t *testing.T) {
 func TestResolveScrcpyServer_ConcurrentExtract(t *testing.T) {
 	homeDir := t.TempDir()
 	mgr := NewManagerWithConfig(Config{HomeDir: homeDir})
+	t.Setenv("AERO_ANDROID_SCRCPY_SERVER_PATH", "")
 	t.Setenv("AEROTEST_SCRCPY_SERVER_PATH", "")
 
 	var wg sync.WaitGroup
@@ -133,7 +136,9 @@ func TestResolveADB_PriorityOrder(t *testing.T) {
 	emptyPathDir := t.TempDir()
 	systemPathDir := t.TempDir()
 
+	t.Setenv("AERO_ANDROID_HOME", "")
 	t.Setenv("AEROTEST_HOME", homeDir)
+	t.Setenv("AERO_ANDROID_ADB_PATH", "")
 	t.Setenv("AEROTEST_ADB_PATH", "")
 	t.Setenv("PATH", systemPathDir)
 
@@ -238,8 +243,11 @@ func TestResolveADB_DownloadZipUnixAndWindows(t *testing.T) {
 
 	emptyPath := t.TempDir()
 	t.Setenv("PATH", emptyPath)
+	t.Setenv("AERO_ANDROID_ADB_PATH", "")
 	t.Setenv("AEROTEST_ADB_PATH", "")
+	t.Setenv("AERO_ANDROID_MIRROR_BASE_URL", "")
 	t.Setenv("AEROTEST_MIRROR_BASE_URL", srv.URL)
+	t.Setenv("AERO_ANDROID_ADB_SHA256", "")
 
 	// 1. Test SHA-256 mismatch rejection
 	t.Run("sha256_mismatch_rejected", func(t *testing.T) {
@@ -511,4 +519,82 @@ func TestResolveBinary(t *testing.T) {
 			t.Fatalf("ResolveBinary() = %q, want %q", got, customBin)
 		}
 	})
+}
+
+func TestBrandEnvAliasPrecedence(t *testing.T) {
+	legacyHome := t.TempDir()
+	brandHome := t.TempDir()
+	t.Setenv("AEROTEST_HOME", legacyHome)
+	t.Setenv("AERO_ANDROID_HOME", "")
+
+	mgr := NewManager()
+	gotHome, err := mgr.HomeDir()
+	if err != nil || gotHome != legacyHome {
+		t.Fatalf("HomeDir() legacy fallback = %q, err=%v; want %q", gotHome, err, legacyHome)
+	}
+
+	t.Setenv("AERO_ANDROID_HOME", brandHome)
+	gotHome, err = mgr.HomeDir()
+	if err != nil || gotHome != brandHome {
+		t.Fatalf("HomeDir() AERO_ANDROID_HOME precedence = %q, err=%v; want %q", gotHome, err, brandHome)
+	}
+
+	// File path overrides: AERO_ANDROID_* takes priority over AEROTEST_*
+	legacyScrcpy := filepath.Join(t.TempDir(), "legacy-scrcpy.jar")
+	brandScrcpy := filepath.Join(t.TempDir(), "brand-scrcpy.jar")
+	_ = os.WriteFile(legacyScrcpy, []byte("legacy"), 0o644)
+	_ = os.WriteFile(brandScrcpy, []byte("brand"), 0o644)
+	t.Setenv("AEROTEST_SCRCPY_SERVER_PATH", legacyScrcpy)
+	t.Setenv("AERO_ANDROID_SCRCPY_SERVER_PATH", brandScrcpy)
+	if got, err := mgr.ResolveScrcpyServer(); err != nil || got != brandScrcpy {
+		t.Fatalf("ResolveScrcpyServer() = %q, err=%v; want %q", got, err, brandScrcpy)
+	}
+
+	legacyIME := filepath.Join(t.TempDir(), "legacy-ime.apk")
+	brandIME := filepath.Join(t.TempDir(), "brand-ime.apk")
+	_ = os.WriteFile(legacyIME, []byte("legacy"), 0o644)
+	_ = os.WriteFile(brandIME, []byte("brand"), 0o644)
+	t.Setenv("AEROTEST_IME_APK_PATH", legacyIME)
+	t.Setenv("AERO_ANDROID_IME_APK_PATH", "")
+	if got, err := mgr.ResolveAeroTestIME(); err != nil || got != legacyIME {
+		t.Fatalf("ResolveAeroTestIME() legacy = %q, err=%v; want %q", got, err, legacyIME)
+	}
+	t.Setenv("AERO_ANDROID_IME_APK_PATH", brandIME)
+	if got, err := mgr.ResolveAeroTestIME(); err != nil || got != brandIME {
+		t.Fatalf("ResolveAeroTestIME() brand = %q, err=%v; want %q", got, err, brandIME)
+	}
+
+	legacyADB := filepath.Join(t.TempDir(), "legacy-adb")
+	brandADB := filepath.Join(t.TempDir(), "brand-adb")
+	_ = os.WriteFile(legacyADB, []byte("#!/bin/sh\n"), 0o755)
+	_ = os.WriteFile(brandADB, []byte("#!/bin/sh\n"), 0o755)
+	t.Setenv("AEROTEST_ADB_PATH", legacyADB)
+	t.Setenv("AERO_ANDROID_ADB_PATH", brandADB)
+	if got, err := mgr.ResolveADB(context.Background()); err != nil || got != brandADB {
+		t.Fatalf("ResolveADB() brand = %q, err=%v; want %q", got, err, brandADB)
+	}
+
+	// Mirror base URL & SHA-256: AERO_ANDROID_* takes priority over AEROTEST_*
+	zipBytes, zipSHA := buildInMemoryPlatformToolsZip(t, map[string]string{
+		"platform-tools/adb": "#!/bin/sh\necho brand-mirror-adb\n",
+	})
+	brandSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(zipBytes)
+	}))
+	defer brandSrv.Close()
+	t.Setenv("AEROTEST_ADB_PATH", "")
+	t.Setenv("AERO_ANDROID_ADB_PATH", "")
+	t.Setenv("AEROTEST_MIRROR_BASE_URL", "http://127.0.0.1:1")
+	t.Setenv("AERO_ANDROID_MIRROR_BASE_URL", brandSrv.URL)
+	t.Setenv("AEROTEST_ADB_SHA256", strings.Repeat("0", 64))
+	t.Setenv("AERO_ANDROID_ADB_SHA256", zipSHA)
+	dlMgr := NewManagerWithConfig(Config{
+		HomeDir:    t.TempDir(),
+		GOOS:       "darwin",
+		HTTPClient: brandSrv.Client(),
+		LookPath:   func(string) (string, error) { return "", os.ErrNotExist },
+	})
+	if got, err := dlMgr.ResolveADB(context.Background()); err != nil || !strings.HasSuffix(got, filepath.Join("bin", "adb")) {
+		t.Fatalf("ResolveADB() brand mirror/sha256 = %q, err=%v", got, err)
+	}
 }

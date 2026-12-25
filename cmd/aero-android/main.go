@@ -22,8 +22,8 @@ import (
 	"github.com/yingshuaichen/aero-android/pkg/server"
 )
 
-// version can be overridden at build time via -ldflags "-X main.version=0.3.0".
-var version = "0.3.1"
+// version can be overridden at build time via -ldflags "-X main.version=0.3.2".
+var version = "0.3.2"
 
 func main() {
 	os.Exit(run(os.Args[1:]))

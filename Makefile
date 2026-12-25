@@ -1,5 +1,5 @@
 BINARY := bin/aero-android
-VERSION ?= 0.3.0
+VERSION ?= 0.3.2
 LDFLAGS := -s -w -X main.version=$(VERSION)
 
 .PHONY: all build build-u2 test test-race cross-build clean

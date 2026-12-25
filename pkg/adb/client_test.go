@@ -491,12 +491,18 @@ func TestClient_ListDevicesAndFailParsing(t *testing.T) {
 		t.Fatalf("expected structured FAIL error message, got: %v", err)
 	}
 
-	// Verify AEROTEST_ADB_SERVER_ADDR env fallback & DialDeviceService
+	// Verify AEROTEST_ADB_SERVER_ADDR env fallback & AERO_ANDROID_ADB_SERVER_ADDR precedence
+	t.Setenv("AERO_ANDROID_ADB_SERVER_ADDR", "")
 	t.Setenv("AEROTEST_ADB_SERVER_ADDR", srv.Addr())
 	envClient := NewClient(nil)
 	if envClient.Addr() != srv.Addr() {
 		t.Fatalf("envClient.Addr() = %q, want %q", envClient.Addr(), srv.Addr())
 	}
+	t.Setenv("AERO_ANDROID_ADB_SERVER_ADDR", "127.0.0.1:5038")
+	if got := envClient.Addr(); got != "127.0.0.1:5038" {
+		t.Fatalf("AERO_ANDROID_ADB_SERVER_ADDR precedence = %q, want 127.0.0.1:5038", got)
+	}
+	t.Setenv("AERO_ANDROID_ADB_SERVER_ADDR", "")
 	svcConn, err := envClient.DialDeviceService(context.Background(), "Qin2Pro1911000823", "localabstract:scrcpy_test")
 	if err != nil {
 		t.Fatalf("DialDeviceService() error: %v", err)

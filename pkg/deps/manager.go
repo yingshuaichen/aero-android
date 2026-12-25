@@ -69,12 +69,22 @@ func NewManagerWithConfig(cfg Config) *Manager {
 	return &Manager{cfg: cfg}
 }
 
-// HomeDir resolves the AeroTest runtime directory (`AEROTEST_HOME` or `~/.aerotest`).
+// firstNonEmptyEnv returns the first non-empty trimmed environment variable among keys.
+func firstNonEmptyEnv(keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+// HomeDir resolves the runtime directory (`AERO_ANDROID_HOME`, fallback `AEROTEST_HOME`, or `~/.aerotest`).
 func (m *Manager) HomeDir() (string, error) {
 	if explicit := strings.TrimSpace(m.cfg.HomeDir); explicit != "" {
 		return explicit, nil
 	}
-	if envHome := strings.TrimSpace(os.Getenv("AEROTEST_HOME")); envHome != "" {
+	if envHome := firstNonEmptyEnv("AERO_ANDROID_HOME", "AEROTEST_HOME"); envHome != "" {
 		return envHome, nil
 	}
 	userHome, err := os.UserHomeDir()
@@ -85,13 +95,15 @@ func (m *Manager) HomeDir() (string, error) {
 }
 
 // ResolveScrcpyServer locates scrcpy-server.jar in priority order:
-//  1. AEROTEST_SCRCPY_SERVER_PATH (if set and regular file exists)
+//  1. AERO_ANDROID_SCRCPY_SERVER_PATH / AEROTEST_SCRCPY_SERVER_PATH (if set and regular file exists)
 //  2. <homeDir>/plugins/scrcpy-server.jar (hot-update override slot)
 //  3. <homeDir>/cache/scrcpy-server-v2.7.jar (extracted from embedded v2.7 & SHA-256 verified)
 func (m *Manager) ResolveScrcpyServer() (string, error) {
-	if envPath := strings.TrimSpace(os.Getenv("AEROTEST_SCRCPY_SERVER_PATH")); envPath != "" {
-		if isRegularFile(envPath) {
-			return envPath, nil
+	for _, envKey := range []string{"AERO_ANDROID_SCRCPY_SERVER_PATH", "AEROTEST_SCRCPY_SERVER_PATH"} {
+		if envPath := strings.TrimSpace(os.Getenv(envKey)); envPath != "" {
+			if isRegularFile(envPath) {
+				return envPath, nil
+			}
 		}
 	}
 
@@ -129,11 +141,13 @@ func (m *Manager) ResolveScrcpyServer() (string, error) {
 }
 
 // ResolveAeroTestIME extracts and SHA-256 verifies AeroTest's self-authored lightweight Android IME APK
-// into `<homeDir>/cache/aerotest-ime-v0.5.1.apk` (with optional AEROTEST_IME_APK_PATH override).
+// into `<homeDir>/cache/aerotest-ime-v0.5.1.apk` (with optional AERO_ANDROID_IME_APK_PATH / AEROTEST_IME_APK_PATH override).
 func (m *Manager) ResolveAeroTestIME() (string, error) {
-	if envPath := strings.TrimSpace(os.Getenv("AEROTEST_IME_APK_PATH")); envPath != "" {
-		if isRegularFile(envPath) {
-			return envPath, nil
+	for _, envKey := range []string{"AERO_ANDROID_IME_APK_PATH", "AEROTEST_IME_APK_PATH"} {
+		if envPath := strings.TrimSpace(os.Getenv(envKey)); envPath != "" {
+			if isRegularFile(envPath) {
+				return envPath, nil
+			}
 		}
 	}
 
@@ -165,11 +179,13 @@ func (m *Manager) ResolveAeroTestIME() (string, error) {
 }
 
 // ResolveAeroU2Dex extracts and SHA-256 verifies the embedded zero-install resident `aero-u2.dex`
-// agent (< 15 KB) into `<homeDir>/cache/aero-u2-v0.2.0.dex` (with optional `AERO_ANDROID_U2_DEX_PATH` override).
+// agent (< 15 KB) into `<homeDir>/cache/aero-u2-v0.3.0.dex` (with optional `AERO_ANDROID_U2_DEX_PATH` / `AEROTEST_U2_DEX_PATH` override).
 func (m *Manager) ResolveAeroU2Dex() (string, error) {
-	if envPath := strings.TrimSpace(os.Getenv("AERO_ANDROID_U2_DEX_PATH")); envPath != "" {
-		if isRegularFile(envPath) {
-			return envPath, nil
+	for _, envKey := range []string{"AERO_ANDROID_U2_DEX_PATH", "AEROTEST_U2_DEX_PATH"} {
+		if envPath := strings.TrimSpace(os.Getenv(envKey)); envPath != "" {
+			if isRegularFile(envPath) {
+				return envPath, nil
+			}
 		}
 	}
 
@@ -201,10 +217,10 @@ func (m *Manager) ResolveAeroU2Dex() (string, error) {
 }
 
 // ResolveADB locates or provisions the Android Platform Tools `adb` binary in priority order:
-//  1. AEROTEST_ADB_PATH (if set and regular file exists)
+//  1. AERO_ANDROID_ADB_PATH / AEROTEST_ADB_PATH (if set and regular file exists)
 //  2. <homeDir>/bin/adb (or adb.exe + companion AdbWin*.dll on Windows)
 //  3. exec.LookPath("adb")
-//  4. On-demand download from AEROTEST_MIRROR_BASE_URL (default Google repository)
+//  4. On-demand download from AERO_ANDROID_MIRROR_BASE_URL / AEROTEST_MIRROR_BASE_URL (default Google repository)
 func (m *Manager) ResolveADB(ctx context.Context) (string, error) {
 	for _, envKey := range []string{"AERO_ANDROID_ADB_PATH", "AEROTEST_ADB_PATH"} {
 		if envPath := strings.TrimSpace(os.Getenv(envKey)); envPath != "" {
@@ -317,7 +333,7 @@ func (m *Manager) downloadAndExtractADB(ctx context.Context, homeDir, binDir, go
 		return err
 	}
 
-	baseURL := strings.TrimRight(strings.TrimSpace(os.Getenv("AEROTEST_MIRROR_BASE_URL")), "/")
+	baseURL := strings.TrimRight(firstNonEmptyEnv("AERO_ANDROID_MIRROR_BASE_URL", "AEROTEST_MIRROR_BASE_URL"), "/")
 	if baseURL == "" {
 		baseURL = DefaultMirrorBaseURL
 	}
@@ -370,7 +386,7 @@ func (m *Manager) downloadAndExtractADB(ctx context.Context, homeDir, binDir, go
 		return fmt.Errorf("deps: platform-tools archive exceeds safety limit (%d bytes)", maxPlatformToolsZipBytes)
 	}
 
-	if expectedSHA := strings.ToLower(strings.TrimSpace(os.Getenv("AEROTEST_ADB_SHA256"))); expectedSHA != "" {
+	if expectedSHA := strings.ToLower(firstNonEmptyEnv("AERO_ANDROID_ADB_SHA256", "AEROTEST_ADB_SHA256")); expectedSHA != "" {
 		actualSHA := hex.EncodeToString(hasher.Sum(nil))
 		if actualSHA != expectedSHA {
 			return fmt.Errorf("deps: platform-tools sha256 mismatch: got %s, want %s", actualSHA, expectedSHA)

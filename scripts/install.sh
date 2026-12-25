@@ -4,14 +4,14 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/yingshuaichen/aero-android/main/scripts/install.sh | sh
-#   AERO_ANDROID_VERSION=v0.3.1 sh install.sh
+#   AERO_ANDROID_VERSION=v0.3.2 sh install.sh
 #   AERO_ANDROID_MIRROR=https://gh-proxy.com/https://github.com sh install.sh
 
 set -eu
 
 REPO="${AERO_ANDROID_REPO:-yingshuaichen/aero-android}"
 INSTALL_DIR="${AERO_ANDROID_INSTALL_DIR:-$HOME/.local/bin}"
-FALLBACK_VERSION="v0.3.1"
+FALLBACK_VERSION="v0.3.2"
 CN_MIRROR_HOST="${AERO_ANDROID_MIRROR:-https://gh-proxy.com/https://github.com}"
 CN_MIRROR_HOST="${CN_MIRROR_HOST%/}"
 

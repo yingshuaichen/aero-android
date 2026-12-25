@@ -121,7 +121,13 @@ func (c *Client) ensureYADBAvailable(ctx context.Context, serial string) bool {
 	if out, err := c.ShellCommandWithTimeout(ctx, serial, yadbCheckCmd, yadbCheckTimeout); err == nil && strings.Contains(out, "YADB_OK") {
 		return true
 	}
-	jarPath := strings.TrimSpace(os.Getenv("AEROTEST_YADB_JAR"))
+	var jarPath string
+	for _, key := range []string{"AERO_ANDROID_YADB_JAR", "AEROTEST_YADB_JAR"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+			jarPath = v
+			break
+		}
+	}
 	if jarPath == "" {
 		return false
 	}

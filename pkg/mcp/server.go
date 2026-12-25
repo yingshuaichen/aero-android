@@ -97,7 +97,7 @@ type Server struct {
 // NewServer constructs a 24-tool Android MCP Server backed by `backend`.
 func NewServer(version string, backend Backend) *Server {
 	if strings.TrimSpace(version) == "" {
-		version = "0.3.0"
+		version = "0.3.2"
 	}
 	return &Server{
 		version: version,
